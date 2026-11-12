@@ -213,7 +213,7 @@ Proposal score 9/10. The gap he named is **scale**: 32 GB fits on a laptop disk,
 | Option | What he asked | How we meet it | Status |
 |---|---|---|---|
 | **A. Full history through PySpark on Databricks** | Run all 240 M rows, compute ratios for **every** company, filter in the app | Bronze already holds all 71 quarters (240,782,169 rows) via PySpark. Silver to Platinum must compute for all companies. The pilot industry is only an app filter | Bronze done. Silver to Platinum not built. Platform: professor confirmed Dataproc (open-source Spark) is acceptable |
-| **B. Add the much larger Financial Statement and Notes data sets** | More volume | Same pattern as FSDS: download script plus Bronze job, with different tables. **Measured from the SEC page (2026-11-11): 80 ZIPs (67 quarterly, 2009 Q1 to 2025 Q3, plus 13 monthly, Oct 2025 to Oct 2026), about 26.9 GB compressed (25.0 GiB), 4.7 times the FSDS archives. Largest file 849.8 MB (810 MiB, 2021 Q1). The SEC page's "MB" is MiB; confirmed by probe byte counts.** Extracted size not measured (at the FSDS ratio it would be roughly 150 GB, an estimate only) | Pilot in progress (2026-11-12): 3 files landed (2009q4, 2021q1, 2026_10) with manifest. `code/bronze_notes.py` loaded 2009q4 and 2026_10 into `bronze.notes_{sub,tag,dim,ren,cal,pre,num,txt}`, all checks passed (e.g. num 1,640,094 rows, txt 284,025 rows, batch c7d607f645924b2e90d38894b4e3d1e5). Note text (`txt` table) contains raw tabs, handled by splitting on the first 19 tabs. 2021q1 (810 MiB, the largest) also passed (batch 1cff58cd1ae24d73ad83a44921e0139b, about 1 minute of job time): num 8,354,495 rows, pre 6,047,491, txt 1,166,067, all tables matched line counts, so the whole-ZIP-per-task approach holds at the largest size. Remaining 77 files not landed, full load not started |
+| **B. Add the much larger Financial Statement and Notes data sets** | More volume | Same pattern as FSDS: download script plus Bronze job, with different tables. **Measured from the SEC page (2026-11-11): 80 ZIPs (67 quarterly, 2009 Q1 to 2025 Q3, plus 13 monthly, Oct 2025 to Oct 2026), about 26.9 GB compressed (25.0 GiB), 4.7 times the FSDS archives. Largest file 849.8 MB (810 MiB, 2021 Q1). The SEC page's "MB" is MiB; confirmed by probe byte counts.** Extracted size not measured (at the FSDS ratio it would be roughly 150 GB, an estimate only) | Pilot in progress (2026-11-12): 3 files landed (2009q4, 2021q1, 2026_10) with manifest. `code/bronze_notes.py` loaded 2009q4 and 2026_10 into `bronze.notes_{sub,tag,dim,ren,cal,pre,num,txt}`, all checks passed (e.g. num 1,640,094 rows, txt 284,025 rows, batch c7d607f645924b2e90d38894b4e3d1e5). Note text (`txt` table) contains raw tabs, handled by splitting on the first 19 tabs. 2021q1 (810 MiB, the largest) also passed (batch 1cff58cd1ae24d73ad83a44921e0139b, about 1 minute of job time): num 8,354,495 rows, pre 6,047,491, txt 1,166,067, all tables matched line counts, so the whole-ZIP-per-task approach holds at the largest size. Landing of the remaining 77 files started 2026-11-12 (not confirmed finished). Full Bronze load not started |
 | **C. Live poller on EDGAR's latest-filings feed** | New 10-Qs and 10-Ks flow through as they post | Needs a scheduled job that polls the feed and lands new filings. Feed URL and format not verified | Not started. Bulk EDGAR files are being landed first |
 
 **Our plan:** A is the core of the project, so it is the commitment. Add **B** as the cheapest extra scale (it reuses the download and Bronze code). Add **C** only if time allows. Ask the professor whether A alone is enough.
@@ -222,6 +222,29 @@ Proposal score 9/10. The gap he named is **scale**: 32 GB fits on a laptop disk,
 
 1. **Core (commit):** a Snowflake semantic view over Gold and Platinum, exposed through the Snowflake-managed MCP server (Cortex Analyst tool), with Claude connected as a custom connector. Claude answers "which companies are improving or declining, and how do they compare with industry peers?" using one definition per metric.
 2. **Drivers (stretch, needs the Notes data sets):** Claude answers follow-up "why" questions with evidence. Structured facts (segment revenue, debt detail, leases from the Notes `num` data) go in a semantic view. Note text goes in a Cortex Search service, limited to the pilot industry or a few note types to control volume and cost. Claude must cite the filing (accession number and EDGAR link) and say "not found" when the notes do not explain a change. The Notes data sets hold financial statement notes, not management's discussion (MD&A), so they show **what changed**, not always **why**. Cost of Cortex Search and the Notes table list are unverified. Each MCP tool needs its own grant, and the role must not be granted to PUBLIC.
+
+### Data sources (all free, all from the SEC)
+
+| Source | What it holds | Size | In Bronze (2026-11-12) |
+|---|---|---|---|
+| **Financial Statement Data Sets (FSDS)**, 71 quarterly ZIPs, 2009 to 2026 | Filings (`sub`), reported numbers (`num`), tag definitions (`tag`), statement layout (`pre`) | 5.32 GiB zipped | Done: 240,782,169 rows, all checks passed |
+| **EDGAR `companyfacts`** | Every XBRL fact per company, one nested JSON file per company | about 1.4 GB zipped | Done: 20,571 files (62 empty, 8 without a `cik` key) |
+| **EDGAR `submissions`** | Filing history, tickers, former names, industry code (SIC) per company | about 1.6 GB zipped | Done: 997,849 files |
+| **EDGAR `company_tickers.json`** | Ticker to CIK lookup | small | Done: 10,405 entries |
+| **Financial Statement and Notes data sets**, 80 ZIPs (67 quarterly, 13 monthly) | The same tables plus note text (`txt`), dimensions (`dim`), report names (`ren`), calculations (`cal`) | about 26.9 GB zipped | Pilot of 3 files done and checked. The other 77 are being landed |
+
+### What Claude over MCP can and cannot answer
+
+| Question type | Data used | Can Claude answer? | Limit |
+|---|---|---|---|
+| Which companies are improving or declining, and how do they compare with peers? | Gold and Platinum ratios (FSDS and EDGAR) | **Yes** (core tier) | Only as good as the ratio definitions. Silver must handle duplicate facts (48.1% in the EDA) and superseded filings (3.44%). Coverage for 2009 and 2010 is thin |
+| What changed inside a segment, or in debt or leases? | Notes `num` and `dim` | **Yes**, when the company reports it | Only companies that tag that detail. It gives amounts, not reasons |
+| What does the filing say about a policy, covenant or lease term? | Notes `txt` through note-text search | **Yes**, with the filing cited | Needs the extra search tool. Planned for the pilot industry or a few note types, to control cost |
+| Why did revenue or profit change? | Notes only | **Partly** | The Notes hold financial statement notes, not management's discussion (MD&A). Claude must say "not found in the notes" when they don't explain it |
+| What was filed this week? | Bulk files are a snapshot | **No** (until option C) | Needs the live EDGAR poller, which is not started |
+| Stock prices, forecasts, buy or sell advice | Not in our data | **No** | Out of scope. Not financial advice |
+
+Status: none of the MCP pieces are built yet (Misa and Ellena). Every "Yes" above is the design, not a tested result.
 
 ## 9. Next steps
 
