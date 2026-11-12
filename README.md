@@ -1,0 +1,260 @@
+# SEC Financial Health Monitoring Pipeline
+
+ADSP 31011 Cloud Native Data Engineering · Group 5
+Team: Ruby Kang (ingestion) · Gain Lee · Misa Kasparcova · Ellena Ko
+Last updated: 2026-11-12
+Repository (private): https://github.com/RubyKang55/ADSP-31011-Group5-Final-Project
+
+> **Guiding question:** Which public companies are improving or declining financially over time, and how do they compare with peers in the same industry?
+
+This README covers the whole design (from the professor's feedback) and, in detail, **Ruby's part: Sources → Land → Bronze**, which is built and tested. Code is in [`code/`](code/).
+
+## Project folder
+
+```
+sec-financial-project/
+  README.md            # this file: design, how to run, results, status
+  CLAUDE.md            # context for Claude when resuming work
+  prompt.md            # prompt to paste into a new Claude session
+  code/
+    00_setup_gcp.sh        # one-time Google Cloud setup
+    01_download_fsds.sh    # land the 71 SEC ZIPs + manifest (no Spark)
+    02_upload_jars.sh      # Delta Lake jars into the bucket
+    03_download_edgar.sh   # land EDGAR bulk files (companyfacts, submissions, tickers)
+    04_notes_pilot.sh      # Notes data sets: probe URLs, land 3 pilot files, land all 80 (mode all), peek inside
+    bronze_notes.py        # PySpark: Notes zips -> bronze.notes_* (pilot of 3 files passed 2026-11-12)
+    bronze_fsds.py         # PySpark: ZIPs -> Bronze Delta tables + checks
+    eda_bronze.py          # PySpark: EDA on Bronze (run 2026-11-11)
+    bronze_edgar.py        # PySpark: EDGAR zips -> bronze.edgar_* (run, all checks passed)
+    submit_batch.sh        # run a PySpark script on Dataproc Serverless
+    get_batch_output.sh    # reread a finished batch's output
+```
+
+All new code and docs from the team go in this folder. Add new scripts to `code/` and update the Status table below.
+
+## 1. What changed after the professor's feedback
+
+We keep the business question and the industry filter. We rebuild the engine.
+
+| Original proposal | Revised design | Why |
+|---|---|---|
+| Cloud SQL as normalized staging | **Spark (PySpark)** at the front | 240.8 M facts exceed what a row store handles well, and staging would be a second copy |
+| Raw files, then Cloud SQL, then Snowflake | **Lakehouse on one Cloud Storage bucket:** Bronze, Silver, Silver Enriched, Gold, Platinum | Each layer has one job and its own checks |
+| Snowflake loads data from staging | **Snowflake reads Gold and Platinum in place** (Iceberg, no copy) | One pipeline, one copy |
+| 20-50 company pilot limits the load | **Load all history.** The pilot industry is a dashboard filter | The pilot limits the demo, not the ingestion |
+| Mixed regions | **Google Cloud `us-central1` only** | No cross-region egress cost |
+| Cloud SQL is central | Cloud SQL is optional (control table). Our manifest CSV does that job for now | Tracks what is loaded |
+
+## 2. Architecture
+
+```
+SEC FSDS quarterly ZIPs ─┐
+EDGAR APIs (JSON) ───────┼─► Cloud Storage bucket, us-central1:  landing/ + manifest/
+Augment (FRED, prices…) ─┘                     │
+                                   PySpark (Dataproc Serverless, open-source Spark)
+                                               │
+              Delta lakehouse on the SAME bucket:
+              Bronze → Silver → Silver Enriched → Gold → Platinum
+                                               │  (Snowflake reads Gold + Platinum Delta files in place: Delta Direct, to be tested)
+                              Snowflake on GCP us-central1 (zero copy)
+                              marts → semantic view
+                                               │
+                                Streamlit · BI · Claude over MCP
+```
+
+| Layer | Job | Tables | Checks that must pass |
+|---|---|---|---|
+| **Bronze** | As delivered. All text plus lineage columns | `bronze/sub, num, tag, pre`; later `edgar_*` | Rows per file = TSV lines; every manifest file loaded exactly once |
+| **Silver** | Real types; one row per fact (latest filing wins); consolidated; ~25 standard metrics | `filing, fact, metric_map` | Unique keys; USD; Assets = Liabilities + Equity within 1%; no superseded filing used |
+| **Silver Enriched** | Company history (SCD2), industry (Fama-French), discrete quarters, prices, macro | `company_scd2, fact_quarterly, market_daily, macro_monthly` | Every fact finds exactly one company version; Q1+Q2+Q3+Q4 = year |
+| **Gold** | Star schema, surrogate keys | `fact_financial, dim_company (SCD2), dim_industry, dim_period, dim_metric, dim_filing` | Counts reconcile to Silver; every foreign key resolves; samples match EDGAR |
+| **Platinum** | Ratios, peer percentiles, health score | `company_quarter_health, peer_rank, metric_catalog` | Ratios in sane ranges; 20-50 pilot companies hand-checked |
+
+## 3. Who owns what
+
+| Member | Part |
+|---|---|
+| **Ruby Kang** | **Sources → Land → Bronze** (sections 4-6) |
+| Gain Lee | Silver and Silver Enriched, optional control table |
+| Misa Kasparcova | Gold, Platinum, Snowflake marts and semantic view |
+| Ellena Ko | Orchestration, incremental updates, workflow testing |
+
+*Roles for Gain, Misa and Ellena are a suggested remapping. Confirm with the team.*
+
+## 4. Status (2026-11-11)
+
+| Item | Status |
+|---|---|
+| Google Cloud project, regional bucket, service account, Dataproc, budget alert | Done |
+| 71 FSDS ZIPs landed with manifest (5.32 GiB) | Done |
+| Bronze `sub`, `num`, `tag`, `pre` for all 71 quarters | Done, all checks passed |
+| Bronze EDA (slide 9 questions) | **Done 2026-11-11** (`code/eda_bronze.py`; results in section 6; CSVs in `gs://sec-fin-lakehouse-g5-lake/eda/`) |
+| EDGAR landing (`companyfacts`, `submissions`, `company_tickers.json`) | **Landed 2026-11-11** (2.79 GiB, sizes verified, manifest written) |
+| `bronze.edgar_*` Spark load | **Done** (`code/bronze_edgar.py`, all checks passed, see section 6) |
+| Notes data sets (option B) | Gain and Misa agreed 2026-11-12. Pilot of 3 files landed and loaded into Bronze, all checks passed (see Week 8 section). Landing all 80 files in progress; full Bronze load and EDA to follow |
+| Silver and later layers, Snowflake, Streamlit, Claude over MCP | Not started (other members) |
+
+## 5. How to run Ruby's part
+
+Run everything in **Cloud Shell** (nothing runs on a laptop). Project `sec-fin-lakehouse-g5`, bucket `gs://sec-fin-lakehouse-g5-lake`, region `us-central1`.
+
+| Step | Command | Result |
+|---|---|---|
+| 0. One-time setup | `bash code/00_setup_gcp.sh` | Project, bucket, service account `sec-fin-spark`, Dataproc API, private Google access, folders |
+| 1. Land the SEC ZIPs | `SEC_CONTACT_EMAIL=<you> bash code/01_download_fsds.sh` | 71 ZIPs in `landing/fsds/`, manifest in `manifest/fsds_manifest.csv`. Rerun-safe |
+| 2. Delta jars | `bash code/02_upload_jars.sh` | Jars in `gs://…/jars/` (Serverless has no internet) |
+| 3. Pilot | `bash code/submit_batch.sh bronze_fsds.py --quarters=2009q2,2016q3,2026q3` | `ALL CHECKS PASSED` |
+| 4. Full Bronze load | `bash code/submit_batch.sh bronze_fsds.py --quarters=all` | 71 quarters, `ALL CHECKS PASSED` |
+| 5. EDA | `bash code/submit_batch.sh eda_bronze.py` | Results printed and saved to `gs://…/eda/` |
+| 6. Land EDGAR | `EDGAR_DATE=20261111 SEC_CONTACT_EMAIL=<you> bash code/03_download_edgar.sh` | Three files in `landing/edgar/` and `landing/reference/`, manifest `manifest/edgar_manifest.csv` |
+| 7. EDGAR Bronze | `bash code/submit_batch.sh bronze_edgar.py --date=20261111` (add `--check-only` to recheck without reloading) | `bronze/edgar_*` tables, `ALL CHECKS PASSED` |
+| 8. Land Notes (all 80) | `SEC_CONTACT_EMAIL=<you> bash code/04_notes_pilot.sh all` (resumable, skips files in the manifest) | 80 ZIPs in `landing/notes/`, manifest `manifest/notes_manifest.csv` |
+| 9. Notes Bronze | `bash code/submit_batch.sh bronze_notes.py --files=all` (or `--files=2009q4,2026_10` for a pilot) | `bronze/notes_{sub,tag,dim,ren,cal,pre,num,txt}`, `ALL CHECKS PASSED` |
+| Lost the log? | `bash code/get_batch_output.sh <BATCH_ID> "^TABLE\|^RESULT"` | Reprints saved driver output |
+
+### What each piece does
+
+- **Land (no Spark).** `01_download_fsds.sh` downloads each ZIP with a descriptive `User-Agent` (SEC fair access), tests it, uploads it unchanged, and appends a manifest row: `file, source_url, bytes, sha256, fetched_at`. About 1 request per second (the SEC limit is 10). Quarters already in the manifest are skipped.
+- **Bronze (PySpark).** `bronze_fsds.py` reads the ZIPs as binary with `sc.binaryFiles`, so each ZIP becomes its own Spark task. Tasks stream the four TSVs, split rows (quoted fields go through Python's CSV parser because they can contain tabs), and write Delta tables partitioned by `_quarter`. Every column stays text. Lineage columns: `_quarter`, `_source_file`, `_ingested_at`, `_n_fields`. Columns that differ between quarters are unioned by name.
+- **Rerun safety.** Delta `replaceWhere` replaces only the quarters being loaded, so rerunning never duplicates rows.
+- **Checks.** (1) Rows loaded per quarter equal the TSV line count minus the header, counted independently from the raw bytes. (2) Every row has as many fields as its header. The job exits with an error if either fails. Check 2 caught a real quirk (section 7).
+- **Compute.** Dataproc Serverless batch, region `us-central1`, runtime 2.3 (Spark 3.5), Delta Lake 3.2.1 from jars in the bucket, run as service account `sec-fin-spark` (no JSON keys).
+
+### Bucket layout
+
+```
+gs://sec-fin-lakehouse-g5-lake/
+  landing/fsds/2009q1.zip … 2026q3.zip     # raw, never edited (71 files)
+  landing/edgar/ , landing/reference/ , landing/augment/     # reserved
+  manifest/fsds_manifest.csv
+  lakehouse/bronze/{sub,num,tag,pre}/       # Delta, partitioned by _quarter
+  code/  jars/  eda/
+```
+
+## 6. Results
+
+**Landing:** 71 ZIPs, 5.32 GiB (equals the 5.71 GB in the proposal), manifest with 71 rows.
+
+**EDGAR landing (2026-11-11):** `companyfacts_20261111.zip` 1,423,778,421 bytes (1.33 GiB) and `submissions_20261111.zip` 1,574,112,446 bytes (1.47 GiB), both matching the SEC's reported size exactly and passing a zip test, plus `company_tickers_20261111.json` (796,325 bytes). Total 2.79 GiB, about 3.0 GB, in `landing/edgar/` and `landing/reference/`. Manifest: `manifest/edgar_manifest.csv`. The SEC rebuilds these archives nightly, so each fetch gets a dated name. The big files were uploaded as composite objects (parallel upload), which Spark and `gcloud` read normally.
+
+**EDGAR Bronze (loaded and checked 2026-11-11):** one row per JSON file, raw JSON text kept as delivered, parsing left to Silver.
+
+| Table | Rows (JSON files) | Uncompressed size | Notes |
+|---|---|---|---|
+| `bronze/edgar_companyfacts` | 20,571 | 19,498,949,345 bytes (18.2 GiB) | 62 files are empty `{}`; 8 files have no `cik` key |
+| `bronze/edgar_submissions` | 997,849 | 5,775,342,757 bytes (5.4 GiB) | Includes the overflow files (`CIK#-submissions-00N.json`) |
+| `bronze/edgar_company_tickers` | 1 (whole file) | 796,325 bytes | 10,405 ticker entries |
+
+Checks passed: rows loaded = JSON files in the zip, bytes stored = uncompressed bytes in the zip, every file starts with `{`, file-name CIK matches the CIK inside the JSON for every file that has one (0 mismatches), and every file in the EDGAR manifest was loaded exactly once. With FSDS (32.24 GB extracted, from the proposal), the full collection is roughly 57 GB extracted (the units are mixed, so call it "about 57 GB").
+
+**Bronze row counts, all quarters loaded:**
+
+| Table | Rows |
+|---|---|
+| `num` | 188,865,277 |
+| `pre` | 46,512,048 |
+| `tag` | 4,964,611 |
+| `sub` | 440,233 |
+| **Total** | **240,782,169** |
+
+The total matches the **240.8 million** measured in the proposal. Each table shows `loaded_quarters=70/71`, because 2009q1 has no data rows. Its check passes with 0 expected and 0 loaded.
+
+**Checks:** every table and quarter shows rows loaded = TSV lines and `bad_width=0`. Example: `num` 2026q3 has 3,905,397 rows, matching the proposal's "about 3.9 million".
+
+Run history: pilot on 2009q2, 2016q3, 2026q3 (first run failed check 2 on 22 rows, fixed, passed on rerun); full load of all 71 quarters passed on 2026-11-11.
+
+### Bronze EDA results (slide 9), full history 2009-2026
+
+Run 2026-11-11 with `code/eda_bronze.py` (batch `ddaa2d4eac194d0d9c50554cbe23e09a`). One Spark query per question over all of Bronze. CSVs are in `gs://sec-fin-lakehouse-g5-lake/eda/`.
+
+| Question | Result | What it means |
+|---|---|---|
+| Filers and filings per year, by form | 2009: 477 filers, 941 filings. 2010: 1,504 and 3,903. From 2011 on: about 6,900 to 8,500 filers and 20,000 to 32,700 filings a year. 2026 is partial (Q1-Q3): 7,059 filers, 20,399 filings | **2009-2010 are thin**, and coverage jumps in 2011. Compare peers only from 2011 on. The jump is probably the XBRL phase-in for smaller companies (not verified) |
+| Top tags by number of companies | Assets 17,065; LiabilitiesAndStockholdersEquity 16,123; NetIncomeLoss 15,912; operating cash flow 15,893; StockholdersEquity 15,453. No revenue tag appears in the top 25 | Balance sheet, net income and cash flow tags are comparable across companies. **Revenue is spread over many tags**, so the `metric_map` with priority is needed |
+| % of facts on custom tags (`version = adsh`) | 16,000,979 of 188,865,277 facts = **8.47%**. By year: highest 12.69% (2009), lowest 6.96% (2017) | About 1 in 12 facts cannot be compared across companies |
+| Duplicate facts per (cik, tag, ddate, qtrs, uom), consolidated facts without segments | 99,478,438 rows collapse to 51,624,980 distinct keys. 27,771,538 keys repeat. **47,853,458 excess rows = 48.1%** | Nearly half of consolidated facts are repeats (each 10-K repeats prior-year figures). Silver's "latest filing wins" rule is essential. Whether the repeats have different values was not measured |
+| Share of filings later amended | 15,125 of 440,233 filings superseded (`prevrpt = 1`) = **3.44%**. 26,009 filings are amendment forms (/A) = 5.91% | Numbers change after filing for a small but real share of filings |
+| Balance sheet identity: Assets vs LiabilitiesAndStockholdersEquity within 1% | 849,954 of 850,556 balance sheets pass = **99.93%** (602 fail) | Bronze data is internally consistent. This is a simple version. The full Assets = Liabilities + Equity check belongs in Silver |
+
+Notes: the duplicate and balance-sheet queries use consolidated facts only (`coreg` empty and no `segments`). Not yet answered: revenue found for each pilot company and quarter, and companyfacts vs NUM for the same accession.
+
+## 7. Data quirks found (use these in EDA)
+
+1. **2009q1 contains only header lines.** All four tables have 0 data rows, so the SEC data effectively starts in 2009 Q2. The ZIP is kept so the file count is complete.
+2. **Quoted fields can contain tabs.** In `num` 2026q3, 22 lines from one filing (`0001628280-26-051793`, an investment company) have quoted text fields with embedded tabs. A plain tab split shifted the columns. Bronze now uses a CSV-aware parse for any line containing a quote.
+3. **Columns change over time.** Some `num` and `sub` columns exist only in later quarters (for example `segments`), so Bronze unions columns by name and leaves older quarters empty there.
+4. **62 EDGAR `companyfacts` files are empty (`{}`).** They are probably entities with no facts. Bronze keeps them as delivered. Silver should skip them.
+5. **8 `companyfacts` files have no `cik` key** (small files for investment funds and variable accounts, such as Pruco Life and John Hancock funds). The CIK is in the file name. Silver should take the CIK from the file name (the `cik` column in Bronze), not from inside the JSON.
+
+## 8. Professor's requirements: where we stand
+
+| Requirement (from his deck) | Status |
+|---|---|
+| Keep the business question and industry filter | Kept. The filter is part of the dashboard, which is not built yet |
+| Spark at the front, PySpark | **Met for Bronze** (open-source PySpark on Dataproc Serverless) |
+| Databricks or open-source Spark on Dataproc | **Met. Professor confirmed by email (2026-11-11) that Dataproc is acceptable** as an open-source Spark solution. His proposal feedback had said "PySpark on Databricks", so keep his reply saved |
+| Layers on the same Cloud Storage bucket | Bronze done on the bucket. Silver to Platinum not built |
+| Google Cloud `us-central1` | Met for bucket and Dataproc batches |
+| Compute in zone `us-central1-a` | **Not pinned.** Serverless batches pick their own zone. I could not confirm a way to pin it. Ask him if it matters |
+| Process all of history, filter later | **Met.** All 71 quarters loaded; nothing limited to a pilot industry |
+| Sources land unchanged with a manifest (`file, bytes, sha256, fetched_at`) | **Met** |
+| Bronze checks: rows = TSV lines; each manifest file loaded exactly once | **Met** |
+| Idempotent reruns | **Met** (`replaceWhere`; manifest skip) |
+| EDGAR APIs: companyfacts, submissions, Auto Loader, daily increments | **Partly met.** Bulk files landed and loaded into Bronze with checks (2026-11-11). Daily increments and the new-filing poller are not started. Auto Loader is Databricks-only, so incremental loading would be a Spark job over landed files |
+| Snowflake reads Gold and Platinum with no copy (Iceberg and Unity Catalog) | Not started. Unity Catalog is Databricks-only, but Snowflake's documented **"Delta Direct"** feature creates Iceberg tables straight from Delta files in Cloud Storage (catalog integration with `CATALOG_SOURCE = OBJECT_STORE`, `TABLE_FORMAT = DELTA`, plus a GCS external volume). So Gold and Platinum can stay Delta on our bucket. Found in Snowflake docs, **not yet tested** |
+| EDA questions answered with real numbers on full history | **Partly met.** Six Bronze questions answered (section 6). Revenue per pilot company and companyfacts vs NUM wait for Silver and EDGAR |
+
+Suggested message to the professor: *We ran Bronze with open-source PySpark on Dataproc Serverless in us-central1 instead of Databricks to avoid the trial limit and cost. Is that acceptable? If not, we will move to Databricks on GCP.*
+
+## Week 8: scale and Claude over MCP (professor's proposal feedback)
+
+Proposal score 9/10. The gap he named is **scale**: 32 GB fits on a laptop disk, and if the real analysis runs on 20-50 companies the pipeline never has to work hard. By Week 8 we must do **at least one** of:
+
+| Option | What he asked | How we meet it | Status |
+|---|---|---|---|
+| **A. Full history through PySpark on Databricks** | Run all 240 M rows, compute ratios for **every** company, filter in the app | Bronze already holds all 71 quarters (240,782,169 rows) via PySpark. Silver to Platinum must compute for all companies. The pilot industry is only an app filter | Bronze done. Silver to Platinum not built. Platform: professor confirmed Dataproc (open-source Spark) is acceptable |
+| **B. Add the much larger Financial Statement and Notes data sets** | More volume | Same pattern as FSDS: download script plus Bronze job, with different tables. **Measured from the SEC page (2026-11-11): 80 ZIPs (67 quarterly, 2009 Q1 to 2025 Q3, plus 13 monthly, Oct 2025 to Oct 2026), about 26.9 GB compressed (25.0 GiB), 4.7 times the FSDS archives. Largest file 849.8 MB (810 MiB, 2021 Q1). The SEC page's "MB" is MiB; confirmed by probe byte counts.** Extracted size not measured (at the FSDS ratio it would be roughly 150 GB, an estimate only) | Pilot in progress (2026-11-12): 3 files landed (2009q4, 2021q1, 2026_10) with manifest. `code/bronze_notes.py` loaded 2009q4 and 2026_10 into `bronze.notes_{sub,tag,dim,ren,cal,pre,num,txt}`, all checks passed (e.g. num 1,640,094 rows, txt 284,025 rows, batch c7d607f645924b2e90d38894b4e3d1e5). Note text (`txt` table) contains raw tabs, handled by splitting on the first 19 tabs. 2021q1 (810 MiB, the largest) also passed (batch 1cff58cd1ae24d73ad83a44921e0139b, about 1 minute of job time): num 8,354,495 rows, pre 6,047,491, txt 1,166,067, all tables matched line counts, so the whole-ZIP-per-task approach holds at the largest size. Remaining 77 files not landed, full load not started |
+| **C. Live poller on EDGAR's latest-filings feed** | New 10-Qs and 10-Ks flow through as they post | Needs a scheduled job that polls the feed and lands new filings. Feed URL and format not verified | Not started. Bulk EDGAR files are being landed first |
+
+**Our plan:** A is the core of the project, so it is the commitment. Add **B** as the cheapest extra scale (it reuses the download and Bronze code). Add **C** only if time allows. Ask the professor whether A alone is enough.
+
+**Claude over MCP is a commitment, not "if feasible".** Update the proposal wording from "if feasible" to "will". Owners: Misa and Ellena. Scope in two tiers:
+
+1. **Core (commit):** a Snowflake semantic view over Gold and Platinum, exposed through the Snowflake-managed MCP server (Cortex Analyst tool), with Claude connected as a custom connector. Claude answers "which companies are improving or declining, and how do they compare with industry peers?" using one definition per metric.
+2. **Drivers (stretch, needs the Notes data sets):** Claude answers follow-up "why" questions with evidence. Structured facts (segment revenue, debt detail, leases from the Notes `num` data) go in a semantic view. Note text goes in a Cortex Search service, limited to the pilot industry or a few note types to control volume and cost. Claude must cite the filing (accession number and EDGAR link) and say "not found" when the notes do not explain a change. The Notes data sets hold financial statement notes, not management's discussion (MD&A), so they show **what changed**, not always **why**. Cost of Cortex Search and the Notes table list are unverified. Each MCP tool needs its own grant, and the role must not be granted to PUBLIC.
+
+## 9. Next steps
+
+1. Put the Bronze EDA numbers (section 6) on slide 9. Still to answer later: revenue per pilot company and quarter (needs Silver and the pilot industry) and companyfacts vs NUM (needs EDGAR).
+2. EDGAR files are landed and loaded into Bronze (done 2026-11-11, see section 6). Paths used: `https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip`, `https://www.sec.gov/Archives/edgar/daily-index/bulkdata/submissions.zip` and `https://www.sec.gov/files/company_tickers.json`. The SEC's [EDGAR API page](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) lists the `companyfacts.zip` path and says the bulk files are rebuilt nightly (about 3 a.m.); the `submissions.zip` path appears in the SEC's `bulkdata` directory. Both returned HTTP 200 and downloaded completely. Update the proposal's EDGAR row with the real sizes (about 1.4 GB and 1.6 GB compressed).
+3. Hand Bronze to Gain for Silver (note the quirks in section 7).
+4. Get the professor's answer on Dataproc and the zone.
+
+## 10. Extra free data (optional, pick about two)
+
+| Source | Free? | Joins on | Why |
+|---|---|---|---|
+| **FRED macro** (rates, CPI, GDP) | Free API key | date | Real vs nominal growth; small and easy |
+| **SEC insider transactions** (Forms 3/4/5) | SEC, free | issuer `cik` | Clean CIK join; "do insiders buy before numbers improve?" |
+| **SEC Financial Statement and Notes data sets** | SEC, free | `adsh`, `tag` | Much larger; strengthens the big-data case |
+| **SEC Form 13F data sets** | SEC, free | CUSIP / name | Institutions vs company health, but needs a CUSIP mapping |
+| **BigQuery SEC public dataset** | Free tier (1 TB queries/month) | `adsh`, `cik` | Cross-check of our parsing inside Google Cloud. Same SEC source, so it checks parsing, not SEC accuracy. Table paths unverified |
+| **Snowflake Public Data (Free)** | Free, about 3-month lag | `cik`, `ticker` | SEC tables for validation and daily prices. Lives in Snowflake, not the bucket, so use it to cross-check there. Table names and free-tier scope unverified |
+
+Check each license before publishing. File sizes were not verified.
+
+## 11. Open questions and unverified items
+
+- Dataproc vs Databricks is settled (professor confirmed Dataproc). Still open: whether zone `us-central1-a` must be pinned, and testing Snowflake Delta Direct against our bucket (Misa). Notes for that test: the Snowflake account should be on Google Cloud `us-central1`; Snowflake uses one GCS service account per account, which needs read access (`storage.buckets.get`, `storage.objects.get`, `storage.objects.list`) on the bucket; write Gold and Platinum as plain Delta (avoid row tracking, change data feed and protocol upgrades); Snowflake streams are not supported on partitioned Delta tables.
+- EDGAR bulk file URLs and sizes (section 9).
+- Snowflake free-listing table names and terms. FRED terms. Sizes of the optional SEC datasets.
+- How Snowflake will read Gold and Platinum without Unity Catalog (Misa).
+- Cost: the budget alert is $10 and only warns. The billing report showed a very small amount after the full run, but reports lag, so recheck.
+
+## 12. References
+
+- [SEC Financial Statement Data Sets](https://www.sec.gov/data-research/sec-markets-data/financial-statement-data-sets) and its [field documentation](https://www.sec.gov/files/financial-statement-data-sets.pdf)
+- [SEC EDGAR APIs](https://www.sec.gov/search-filings/edgar-application-programming-interfaces)
+- [SEC: Accessing EDGAR Data (fair access)](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data)
+- [Snowflake Public Data (Free)](https://app.snowflake.com/marketplace/listing/GZTSZ290BV255/snowflake-public-data-products-snowflake-public-data-free)
+- Professor's deck: *ADSP31011_Group5_SEC_Architecture_and_EDA.pptx*

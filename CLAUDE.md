@@ -1,0 +1,70 @@
+# CLAUDE.md: SEC Financial Health Pipeline (Ruby Kang's ingestion part)
+
+Context for Claude when resuming this project. Read README.md for the full design and results.
+
+## Project
+
+University project (ADSP 31011 Cloud Native Data Engineering, Group 5). A pipeline that answers: which public companies are improving or declining financially, and how do they compare with peers in the same industry? User: Ruby Kang, owner of **Sources → Land → Bronze**. The professor's feedback deck (`ADSP31011_Group5_SEC_Architecture_and_EDA.pptx`) defines the architecture. Everything must align with it.
+
+## Professor's design (do not deviate without saying so)
+
+- Spark at the front (PySpark). Databricks on GCP, or open-source Spark on Dataproc.
+- Lakehouse layers on one Cloud Storage bucket: Bronze, Silver, Silver Enriched, Gold, Platinum. SCD2 company history and surrogate keys in Gold.
+- Google Cloud `us-central1` only, compute zone `us-central1-a`. Snowflake reads Gold and Platinum with no copy (Iceberg), then marts, semantic view, Streamlit, Claude over MCP.
+- Process ALL history (2009 to today). The pilot industry is a dashboard filter, not a load limit.
+- Bronze: sources land unchanged with a manifest (file, bytes, sha256, fetched_at). Checks: rows per file = TSV lines; every manifest file loaded exactly once.
+
+## Fixed names
+
+| Thing | Value |
+|---|---|
+| GCP project | `sec-fin-lakehouse-g5` |
+| Bucket | `gs://sec-fin-lakehouse-g5-lake` (regional `us-central1`) |
+| Service account | `sec-fin-spark@sec-fin-lakehouse-g5.iam.gserviceaccount.com` (no JSON keys) |
+| Spark | Dataproc Serverless batches, runtime 2.3, Delta Lake 3.2.1 jars from `gs://…/jars/` |
+| Budget | $10 alert (warns only) |
+| GitHub (private, owner RubyKang55) | https://github.com/RubyKang55/ADSP-31011-Group5-Final-Project. Files are uploaded through the browser, so after editing a file here, re-upload it there |
+
+## Status (2026-11-12)
+
+Done: GCP setup; 71 FSDS ZIPs landed (5.32 GiB) with manifest; Bronze `sub/num/tag/pre` for all quarters, all checks passed; total 240,782,169 rows (matches the proposal's 240.8 M).
+Bronze EDA run 2026-11-11 (`code/eda_bronze.py`, results in README section 6; CSVs in `gs://…/eda/`). Highlights: 8.47% custom-tag facts, 48.1% duplicate consolidated facts, 3.44% filings superseded, 99.93% balance-sheet identity pass, 2009-2010 coverage thin.
+EDGAR files landed 2026-11-11: `companyfacts_20261111.zip` (1,423,778,421 bytes), `submissions_20261111.zip` (1,574,112,446 bytes), `company_tickers_20261111.json`; manifest `manifest/edgar_manifest.csv`. `bronze.edgar_*` loaded 2026-11-11 (all checks passed): 20,571 companyfacts files (62 empty `{}`, 8 with no `cik` key), 997,849 submissions files, 10,405 ticker entries. Not started: Silver and later (other members).
+
+Notes (option B): Gain and Misa agreed on 2026-11-12. Landing all 80 files started with `04_notes_pilot.sh all` (log `~/notes_all.log` in Cloud Shell; not confirmed finished). After that: `bronze_notes.py --files=all`, then a Notes EDA (`eda_notes.py`, not yet written). Pilot 2026-11-12: `04_notes_pilot.sh` landed 2009q4, 2021q1, 2026_10 (SEC page "MB" is MiB). `bronze_notes.py` passed all checks for 2009q4 + 2026_10. Notes `txt.tsv` has raw tabs in the last column (value): split on the first 19 tabs. 2021q1 (810 MiB, largest) also passed, so memory is fine. Next: wait for Misa/Gain to approve, then extend `04_notes_pilot.sh` to land all 80 files (about 26.9 GB, Cloud Shell download about 3.5 MiB/s, so roughly 2 hours, resumable) and run `--files=all`. Monthly files get rolled into quarterly ones later: never load both.
+
+## How things are run
+
+The user runs commands in **Google Cloud Shell**, not on a laptop. Claude cannot run anything in their cloud account and has no web fetch, so Claude writes commands and scripts and the user pastes the output back. Never claim a job ran unless the user showed the output.
+
+Scripts live in `code/`: `00_setup_gcp.sh`, `01_download_fsds.sh`, `02_upload_jars.sh`, `03_download_edgar.sh`, `04_notes_pilot.sh` (modes probe, download, all, peek), `bronze_fsds.py`, `bronze_edgar.py`, `bronze_notes.py`, `eda_bronze.py`, `submit_batch.sh`, `get_batch_output.sh`. Commands are in README section 5.
+
+## Gotchas already learned
+
+- 2009q1 ZIP has header-only files (0 rows). Data effectively starts 2009q2. Total is 71 files.
+- `num.txt` has quoted fields containing tabs. Bronze uses a CSV-aware parse for lines with a quote.
+- Columns differ across quarters (for example `segments`). Union by name.
+- Dataproc Serverless has no internet: Delta jars must be in the bucket. The subnet needs Private Google Access.
+- Pasting long heredocs into Cloud Shell can look garbled on screen. Verify with `wc -l`, `grep -c gcloud` (expect 0) and `python3 -c "import ast; ..."`.
+- `gcloud storage du` needs `--summarize --readable-sizes`, not `-h`.
+- Streaming `curl | gcloud storage cp -` truncated both big EDGAR zips at about 110 MB (twice). Download to local disk with resumable `curl -C -`, verify size and zip, then upload. That worked first time. The SEC itself did not drop the connection.
+- Cloud Shell's Upload does not always replace an existing file. After editing a script, check the Cloud Shell copy (for example `grep`) before running it.
+- EDGAR `companyfacts`: 62 files are empty `{}` and 8 have no `cik` key. Take the CIK from the file name. My first two guesses about the failing check (parser limit, all empty) were wrong; measure with a sample before guessing.
+- Cloud Shell loses scrollback. Use `code/get_batch_output.sh <BATCH_ID>` to reread a finished batch.
+
+## Open items
+
+- **Professor's written proposal feedback (9/10):** the gap is scale. By Week 8 do at least one of (A) full 240 M-row history through PySpark **on Databricks**, ratios for every company, filter in the app; (B) add the much larger Financial Statement and Notes data sets; (C) live poller on EDGAR's latest-filings feed. Also commit to Claude over MCP (not "if feasible"). See README "Week 8" section.
+- **Settled 2026-11-11:** the professor confirmed by email that Dataproc (open-source Spark) is acceptable, so no Databricks subscription is needed. Open: whether zone `us-central1-a` must be pinned (Serverless picks its own zone), and testing Snowflake "Delta Direct" (Iceberg table created straight from Delta files in GCS via catalog integration `OBJECT_STORE` + `TABLE_FORMAT = DELTA` and a GCS external volume) for the zero-copy read. Found in Snowflake docs, not tested. See README section 11.
+- EDGAR bulk URLs and sizes are verified (landed and loaded 2026-11-11). The Notes URLs and sizes are verified too (probe 2026-11-12).
+- Unity Catalog and Auto Loader are Databricks-only. On Dataproc, EDGAR incremental loading and the Snowflake zero-copy path need a different design (not verified).
+- Snowflake free listing table names, FRED terms, optional SEC dataset sizes are unverified.
+
+## Rules for Claude on this project
+
+- **Keep everything in the `sec-financial-project/` folder, located at `C:\Users\nnaay\OneDrive\Desktop\sec-financial-project`.** All new code goes in `code/`, docs stay at the top level of this folder, and it is shared with the group. Update `README.md` (status, results) whenever something is built or run.
+- Check every suggestion against the professor's deck. Say plainly when something deviates or is unverified.
+- The user does not want to pay. Avoid anything that creates cost without a heads-up (Databricks Marketplace trial, clusters left running). Remind about the budget alert.
+- Keep the user's email private. Do not put it in documents. Scripts read it from `SEC_CONTACT_EMAIL`.
+- Keep answers short and give copy-paste commands with a clear "done when" check.
+- Do not make up numbers. Use only what the user's outputs showed.
