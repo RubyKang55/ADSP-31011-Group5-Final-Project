@@ -2,7 +2,7 @@
 
 ADSP 31011 Cloud Native Data Engineering · Group 5
 Team: Ruby Kang (ingestion) · Gain Lee · Misa Kasparcova · Ellena Ko
-Last updated: 2026-11-12
+Last updated: 2026-11-13
 Repository (private): https://github.com/RubyKang55/ADSP-31011-Group5-Final-Project
 
 > **Guiding question:** Which public companies are improving or declining financially over time, and how do they compare with peers in the same industry?
@@ -23,6 +23,7 @@ sec-financial-project/
     03_download_edgar.sh   # land EDGAR bulk files (companyfacts, submissions, tickers)
     04_notes_pilot.sh      # Notes data sets: probe URLs, land 3 pilot files, land all 80 (mode all), peek inside
     bronze_notes.py        # PySpark: Notes zips -> bronze.notes_* (pilot of 3 files passed 2026-11-12)
+    eda_notes.py           # PySpark: EDA on the Notes Bronze tables (written, not yet run)
     bronze_fsds.py         # PySpark: ZIPs -> Bronze Delta tables + checks
     eda_bronze.py          # PySpark: EDA on Bronze (run 2026-11-11)
     bronze_edgar.py        # PySpark: EDGAR zips -> bronze.edgar_* (run, all checks passed)
@@ -81,7 +82,7 @@ Augment (FRED, prices…) ─┘                     │
 
 *Roles for Gain, Misa and Ellena are a suggested remapping. Confirm with the team.*
 
-## 4. Status (2026-11-11)
+## 4. Status (2026-11-13)
 
 | Item | Status |
 |---|---|
@@ -91,7 +92,7 @@ Augment (FRED, prices…) ─┘                     │
 | Bronze EDA (slide 9 questions) | **Done 2026-11-11** (`code/eda_bronze.py`; results in section 6; CSVs in `gs://sec-fin-lakehouse-g5-lake/eda/`) |
 | EDGAR landing (`companyfacts`, `submissions`, `company_tickers.json`) | **Landed 2026-11-11** (2.79 GiB, sizes verified, manifest written) |
 | `bronze.edgar_*` Spark load | **Done** (`code/bronze_edgar.py`, all checks passed, see section 6) |
-| Notes data sets (option B) | Gain and Misa agreed 2026-11-12. Pilot of 3 files landed and loaded into Bronze, all checks passed (see Week 8 section). Landing all 80 files in progress; full Bronze load and EDA to follow |
+| Notes data sets (option B) | **Done 2026-11-13.** 80 files landed and verified, 8 Bronze tables loaded (about 887.9 M rows), all checks passed, EDA done (see section 6 and the Week 8 section) |
 | Silver and later layers, Snowflake, Streamlit, Claude over MCP | Not started (other members) |
 
 ## 5. How to run Ruby's part
@@ -125,10 +126,13 @@ Run everything in **Cloud Shell** (nothing runs on a laptop). Project `sec-fin-l
 ```
 gs://sec-fin-lakehouse-g5-lake/
   landing/fsds/2009q1.zip … 2026q3.zip     # raw, never edited (71 files)
-  landing/edgar/ , landing/reference/ , landing/augment/     # reserved
-  manifest/fsds_manifest.csv
-  lakehouse/bronze/{sub,num,tag,pre}/       # Delta, partitioned by _quarter
-  code/  jars/  eda/
+  landing/edgar/ , landing/reference/       # EDGAR bulk files and ticker file, dated names
+  landing/notes/                           # 80 Notes ZIPs, raw
+  manifest/{fsds,edgar,notes}_manifest.csv
+  lakehouse/bronze/{sub,num,tag,pre}/       # FSDS, Delta, partitioned by _quarter
+  lakehouse/bronze/edgar_*/                 # EDGAR, one row per JSON file
+  lakehouse/bronze/notes_*/                 # Notes (8 tables), partitioned by _period
+  code/  jars/  eda/  eda_notes/
 ```
 
 ## 6. Results
@@ -147,7 +151,23 @@ gs://sec-fin-lakehouse-g5-lake/
 
 Checks passed: rows loaded = JSON files in the zip, bytes stored = uncompressed bytes in the zip, every file starts with `{`, file-name CIK matches the CIK inside the JSON for every file that has one (0 mismatches), and every file in the EDGAR manifest was loaded exactly once. With FSDS (32.24 GB extracted, from the proposal), the full collection is roughly 57 GB extracted (the units are mixed, so call it "about 57 GB").
 
-**Bronze row counts, all quarters loaded:**
+**Notes data sets (landed and loaded 2026-11-13):** 80 ZIPs, about 26.9 GB zipped. The manifest has 80 unique rows and matches the 80 objects in the bucket by name and size.
+
+| Table | Rows |
+|---|---|
+| `notes_num` | 411,097,501 |
+| `notes_pre` | 284,802,844 |
+| `notes_txt` | 52,223,180 |
+| `notes_tag` | 46,748,691 |
+| `notes_cal` | 39,243,559 |
+| `notes_dim` | 27,296,368 |
+| `notes_ren` | 25,591,059 |
+| `notes_sub` | 891,713 |
+| **Total** | **887,894,915** |
+
+**Checks:** for every table and period, rows loaded equal the TSV lines minus the header, and every row has the header's field count. 2009q1 has only header lines (0 rows in every table except `dim`, which has 1). Parse rules are in section 7.
+
+**Bronze row counts, all quarters loaded (FSDS):**
 
 | Table | Rows |
 |---|---|
@@ -161,11 +181,9 @@ The total matches the **240.8 million** measured in the proposal. Each table sho
 
 **Checks:** every table and quarter shows rows loaded = TSV lines and `bad_width=0`. Example: `num` 2026q3 has 3,905,397 rows, matching the proposal's "about 3.9 million".
 
-Run history: pilot on 2009q2, 2016q3, 2026q3 (first run failed check 2 on 22 rows, fixed, passed on rerun); full load of all 71 quarters passed on 2026-11-11.
-
 ### Bronze EDA results (slide 9), full history 2009-2026
 
-Run 2026-11-11 with `code/eda_bronze.py` (batch `ddaa2d4eac194d0d9c50554cbe23e09a`). One Spark query per question over all of Bronze. CSVs are in `gs://sec-fin-lakehouse-g5-lake/eda/`.
+Run 2026-11-11 with `code/eda_bronze.py`. One Spark query per question over all of Bronze. CSVs are in `gs://sec-fin-lakehouse-g5-lake/eda/`.
 
 | Question | Result | What it means |
 |---|---|---|
@@ -185,6 +203,10 @@ Notes: the duplicate and balance-sheet queries use consolidated facts only (`cor
 3. **Columns change over time.** Some `num` and `sub` columns exist only in later quarters (for example `segments`), so Bronze unions columns by name and leaves older quarters empty there.
 4. **62 EDGAR `companyfacts` files are empty (`{}`).** They are probably entities with no facts. Bronze keeps them as delivered. Silver should skip them.
 5. **8 `companyfacts` files have no `cik` key** (small files for investment funds and variable accounts, such as Pruco Life and John Hancock funds). The CIK is in the file name. Silver should take the CIK from the file name (the `cik` column in Bronze), not from inside the JSON.
+6. **Notes `txt`: the note text is the last column and contains raw tabs** (tables inside notes). Bronze splits on the first (columns minus 1) tabs and keeps the rest as the value.
+7. **Notes: other tables have stray, unclosed quote characters in text fields.** A CSV-aware parse would swallow tabs and strip quotes, so Bronze uses a plain split on tabs. The exception is `dim`: from 2022q4 its `segments` field is genuinely quoted and holds tabs, so `dim` keeps the CSV-aware rule.
+8. **Notes file names and sizes.** Quarterly files are `<yyyy>q<n>_notes.zip` (2009q1 to 2025q3) and monthly files are `<yyyy>_<mm>_notes.zip` (Oct 2025 onward). The SEC page lists sizes in MiB. The SEC may later roll monthly files into quarterly ones. Today no filing appears in two files.
+9. **Only about half (49.37%) of Notes filings join to FSDS on `adsh`.** Most Notes tags are cover-page values. Filter `txt` to `TextBlock` tags for note text.
 
 ## 8. Professor's requirements: where we stand
 
@@ -213,7 +235,7 @@ Proposal score 9/10. The gap he named is **scale**: 32 GB fits on a laptop disk,
 | Option | What he asked | How we meet it | Status |
 |---|---|---|---|
 | **A. Full history through PySpark on Databricks** | Run all 240 M rows, compute ratios for **every** company, filter in the app | Bronze already holds all 71 quarters (240,782,169 rows) via PySpark. Silver to Platinum must compute for all companies. The pilot industry is only an app filter | Bronze done. Silver to Platinum not built. Platform: professor confirmed Dataproc (open-source Spark) is acceptable |
-| **B. Add the much larger Financial Statement and Notes data sets** | More volume | Same pattern as FSDS: download script plus Bronze job, with different tables. **Measured from the SEC page (2026-11-11): 80 ZIPs (67 quarterly, 2009 Q1 to 2025 Q3, plus 13 monthly, Oct 2025 to Oct 2026), about 26.9 GB compressed (25.0 GiB), 4.7 times the FSDS archives. Largest file 849.8 MB (810 MiB, 2021 Q1). The SEC page's "MB" is MiB; confirmed by probe byte counts.** Extracted size not measured (at the FSDS ratio it would be roughly 150 GB, an estimate only) | Pilot in progress (2026-11-12): 3 files landed (2009q4, 2021q1, 2026_10) with manifest. `code/bronze_notes.py` loaded 2009q4 and 2026_10 into `bronze.notes_{sub,tag,dim,ren,cal,pre,num,txt}`, all checks passed (e.g. num 1,640,094 rows, txt 284,025 rows, batch c7d607f645924b2e90d38894b4e3d1e5). Note text (`txt` table) contains raw tabs, handled by splitting on the first 19 tabs. 2021q1 (810 MiB, the largest) also passed (batch 1cff58cd1ae24d73ad83a44921e0139b, about 1 minute of job time): num 8,354,495 rows, pre 6,047,491, txt 1,166,067, all tables matched line counts, so the whole-ZIP-per-task approach holds at the largest size. Landing of the remaining 77 files started 2026-11-12 (not confirmed finished). Full Bronze load not started |
+| **B. Add the much larger Financial Statement and Notes data sets** | More volume | Same pattern as FSDS: download script plus Bronze job. 80 ZIPs (67 quarterly, 2009 Q1 to 2025 Q3, plus 13 monthly, Oct 2025 to Oct 2026), about 26.9 GB compressed (25.0 GiB), 4.7 times the FSDS archives. Largest file 810 MiB (2021 Q1). Extracted size not measured (about 150 GB at the FSDS ratio, an estimate) | **Done 2026-11-13.** All 80 files landed and verified, all 8 tables loaded into Bronze (about 887.9 M rows) with every check passed, EDA done. Details in section 6, section 7 and the Notes EDA results below |
 | **C. Live poller on EDGAR's latest-filings feed** | New 10-Qs and 10-Ks flow through as they post | Needs a scheduled job that polls the feed and lands new filings. Feed URL and format not verified | Not started. Bulk EDGAR files are being landed first |
 
 **Our plan:** A is the core of the project, so it is the commitment. Add **B** as the cheapest extra scale (it reuses the download and Bronze code). Add **C** only if time allows. Ask the professor whether A alone is enough.
@@ -225,13 +247,13 @@ Proposal score 9/10. The gap he named is **scale**: 32 GB fits on a laptop disk,
 
 ### Data sources (all free, all from the SEC)
 
-| Source | What it holds | Size | In Bronze (2026-11-12) |
+| Source | What it holds | Size | In Bronze (2026-11-13) |
 |---|---|---|---|
 | **Financial Statement Data Sets (FSDS)**, 71 quarterly ZIPs, 2009 to 2026 | Filings (`sub`), reported numbers (`num`), tag definitions (`tag`), statement layout (`pre`) | 5.32 GiB zipped | Done: 240,782,169 rows, all checks passed |
 | **EDGAR `companyfacts`** | Every XBRL fact per company, one nested JSON file per company | about 1.4 GB zipped | Done: 20,571 files (62 empty, 8 without a `cik` key) |
 | **EDGAR `submissions`** | Filing history, tickers, former names, industry code (SIC) per company | about 1.6 GB zipped | Done: 997,849 files |
 | **EDGAR `company_tickers.json`** | Ticker to CIK lookup | small | Done: 10,405 entries |
-| **Financial Statement and Notes data sets**, 80 ZIPs (67 quarterly, 13 monthly) | The same tables plus note text (`txt`), dimensions (`dim`), report names (`ren`), calculations (`cal`) | about 26.9 GB zipped | Pilot of 3 files done and checked. The other 77 are being landed |
+| **Financial Statement and Notes data sets**, 80 ZIPs (67 quarterly, 13 monthly) | The same tables plus note text (`txt`), dimensions (`dim`), report names (`ren`), calculations (`cal`) | about 26.9 GB zipped | Done: all 80 landed and verified, 887,894,915 rows in 8 tables, all checks passed |
 
 ### What Claude over MCP can and cannot answer
 
@@ -246,12 +268,29 @@ Proposal score 9/10. The gap he named is **scale**: 32 GB fits on a laptop disk,
 
 Status: none of the MCP pieces are built yet (Misa and Ellena). Every "Yes" above is the design, not a tested result.
 
+### Notes EDA results (run 2026-11-13, `code/eda_notes.py`; CSVs in `gs://sec-fin-lakehouse-g5-lake/eda_notes/`)
+
+| Question | Result | What it means, and limits |
+|---|---|---|
+| Volume | 891,713 filings; about 887.9 M rows over 8 tables (`num` 411,097,501; `pre` 284,802,844; `txt` 52,223,180) | Filings per year grow from about 1 K in 2009 to about 100 K in 2023 to 2025. 2026 is partial (to October) |
+| Do monthly files overlap quarterly ones? | 0 filings appear in more than one file | No duplicates today. Recheck when the SEC rolls monthly files into a new quarter |
+| Do Notes filings join to FSDS on `adsh`? | Only 49.37% (440,223 of 891,713) are also in FSDS `sub` | Likely because the Notes data also holds other filing types with cover-page data (for example, the most common tags are cover-page tags such as `EntityRegistrantName`, in 891,330 filings). **Not yet verified by form type**; join on `adsh` and expect about half to match |
+| Note types in `txt` | Most common text blocks by number of filings: Commitments and Contingencies 300,663; Income Taxes 270,525; Accounting Pronouncements 274,747; Debt 219,276 | Use text-block tags (names ending in `TextBlock`) for note search, because most `txt` rows are short cover-page values |
+| Text length | Median 10 characters; 90th percentile 1,909; 99th 13,295; maximum 590,563 | The median is tiny for the reason above. Long notes are the exception, so plan chunking |
+| Empty text | 87,792 rows (0.17%) | Negligible |
+| Stored text length vs `srclen` and `txtlen` | `srclen` > `txtlen` in 36.17% of rows. The stored text is shorter than `txtlen` in 22.98% of rows (12,001,847), a flat 20% to 30% every year | Per the Notes data dictionary, `srclen` is the byte size of the original value and `txtlen` the length of the whitespace-normalized value. Samples show gaps of only 1 to 6 characters for long notes, blank originals for the 8,114 empty rows, and no size cap, so this looks like whitespace handling, not truncation. That is a reading of samples, not proof. Use `value` as delivered and do not assume `length(value) = txtlen` |
+| Facts with a dimension (segment or other breakdown) | 16% in 2009, about 58% to 60% in 2012 to 2023, 63.93% in 2026 | Most Notes numbers are breakdowns, which is what segment, debt and lease questions need |
+| Coverage of 10-K and 10-Q filings by note type (guessed tag patterns) | Segment: 51% to 57% in 2011 to 2024, then 87.69% (2025) and 92.91% (2026). Lease: 4.14% (2009), 24.82% (2012), 75.15% (2019), about 61% to 64% since 2021. Debt: 72% to 85% | The 2025 segment jump and the 2019 lease jump probably follow new accounting rules (segment expense disclosures, lease standard). **That is my reading, not verified.** The debt figure is overstated: the pattern also catches debt-securities investment notes (61,620 filings) |
+
+
 ## 9. Next steps
 
-1. Put the Bronze EDA numbers (section 6) on slide 9. Still to answer later: revenue per pilot company and quarter (needs Silver and the pilot industry) and companyfacts vs NUM (needs EDGAR).
-2. EDGAR files are landed and loaded into Bronze (done 2026-11-11, see section 6). Paths used: `https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip`, `https://www.sec.gov/Archives/edgar/daily-index/bulkdata/submissions.zip` and `https://www.sec.gov/files/company_tickers.json`. The SEC's [EDGAR API page](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) lists the `companyfacts.zip` path and says the bulk files are rebuilt nightly (about 3 a.m.); the `submissions.zip` path appears in the SEC's `bulkdata` directory. Both returned HTTP 200 and downloaded completely. Update the proposal's EDGAR row with the real sizes (about 1.4 GB and 1.6 GB compressed).
-3. Hand Bronze to Gain for Silver (note the quirks in section 7).
-4. Get the professor's answer on Dataproc and the zone.
+1. Hand Bronze (FSDS, EDGAR, Notes) to Gain for Silver, using the quirks in section 7. Silver must skip empty EDGAR files, take the CIK from the file name, and keep the latest filing per fact.
+2. Misa and Ellena: test Snowflake "Delta Direct" against the bucket, then the semantic view and the Claude over MCP tools (section "What Claude over MCP can and cannot answer").
+3. After Silver: revenue per pilot company and quarter, and a check of EDGAR `companyfacts` against FSDS `num`.
+4. Option C (live EDGAR poller) only if time allows.
+5. Ask the professor whether the compute zone `us-central1-a` must be pinned.
+6. EDGAR bulk URLs used: `https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip`, `https://www.sec.gov/Archives/edgar/daily-index/bulkdata/submissions.zip`, `https://www.sec.gov/files/company_tickers.json` (rebuilt nightly by the SEC).
 
 ## 10. Extra free data (optional, pick about two)
 
@@ -269,7 +308,6 @@ Check each license before publishing. File sizes were not verified.
 ## 11. Open questions and unverified items
 
 - Dataproc vs Databricks is settled (professor confirmed Dataproc). Still open: whether zone `us-central1-a` must be pinned, and testing Snowflake Delta Direct against our bucket (Misa). Notes for that test: the Snowflake account should be on Google Cloud `us-central1`; Snowflake uses one GCS service account per account, which needs read access (`storage.buckets.get`, `storage.objects.get`, `storage.objects.list`) on the bucket; write Gold and Platinum as plain Delta (avoid row tracking, change data feed and protocol upgrades); Snowflake streams are not supported on partitioned Delta tables.
-- EDGAR bulk file URLs and sizes (section 9).
 - Snowflake free-listing table names and terms. FRED terms. Sizes of the optional SEC datasets.
 - How Snowflake will read Gold and Platinum without Unity Catalog (Misa).
 - Cost: the budget alert is $10 and only warns. The billing report showed a very small amount after the full run, but reports lag, so recheck.

@@ -8,8 +8,15 @@ Differences from FSDS (all from the 2009q4 peek on 2026-11-12, one quarter only,
     metadata json in each ZIP are skipped)
   - txt.tsv holds note text as its LAST column, and that text contains raw tabs (23 of 12,611 lines in
     2009q4 had 21 to 225 fields instead of 20). Rule for txt: the first (n_columns - 1) tabs separate
-    columns, everything after them is the value. The other tables use the FSDS rule (csv-aware only
-    when a line has a double quote).
+    columns, everything after them is the value. All other tables use a plain split on tabs, except
+    `dim`, which keeps the CSV-aware rule: from 2022q4 on its `segments` field is genuinely quoted and
+    contains tabs (the plain-split reload of 2026-11-13 failed width on 19 of 80 dim periods, the CSV rule
+    passed all 80 in the first full load).
+    (The first full load, 2026-11-13, used the FSDS CSV-aware rule on lines with a double quote. The probe
+    probe_notes_badwidth.py showed that stray quotes inside text fields made it split 69 rows wrongly,
+    that a plain split gave the header's field count on all 5 sampled lines, and the CSV rule also removes
+    quote characters, so values were not "as delivered". The width check below still catches any line
+    that a plain split gets wrong.)
   - a period is a quarter ("2009q4") or a month ("2026_10"). The SEC later rolls monthly files into
     quarterly ones, so do not load both a month and the quarter that contains it (open item).
 
@@ -21,7 +28,9 @@ Checks printed at the end (the job exits 1 if any fails):
 Run:  bash submit_batch.sh bronze_notes.py --files=2009q4,2026_10
       bash submit_batch.sh bronze_notes.py --files=2021q1        (810 MiB ZIP: tests executor memory)
       bash submit_batch.sh bronze_notes.py --files=all
-Status: written 2026-11-12, NOT yet run. Do not treat as tested until the output shows ALL CHECKS PASSED.
+      bash submit_batch.sh bronze_notes.py --files=all --tables=num,pre   (only some tables; can run two batches at once)
+Status: pilot (3 files) passed 2026-11-12. Full load 2026-11-13 loaded every row but failed the width check on
+69 rows because of the CSV rule (see above). Plain-split version written 2026-11-13, NOT yet run on all 80 files.
 """
 import argparse, csv, io, sys, zipfile
 from itertools import chain
@@ -32,7 +41,9 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--bucket", required=True)
 ap.add_argument("--files", default="2009q4,2026_10")     # periods without "_notes.zip", or "all"
 ap.add_argument("--fmt", default="delta")
+ap.add_argument("--tables", default=",".join(TABLES))   # e.g. --tables=num,pre to load only some tables
 a = ap.parse_args()
+TABLES = a.tables.split(",")
 
 spark = SparkSession.builder.appName("bronze_notes").getOrCreate()
 spark.conf.set("spark.sql.ansi.enabled", "false")
@@ -91,7 +102,7 @@ def lines(t):
                         parts = ln.split("\t")
                     elif t == "txt":                      # note text is the last column and may contain tabs
                         parts = ln.split("\t", ncols - 1)
-                    elif '"' in ln:                       # quoted fields may contain tabs (FSDS num 2026q3)
+                    elif t == "dim" and '"' in ln:        # dim has real quoted fields that contain tabs (2022q4 onward)
                         parts = next(csv.reader([ln], delimiter="\t", quotechar='"'))
                     else:
                         parts = ln.split("\t")
@@ -138,6 +149,9 @@ for t in TABLES:
         ok = (rows == expected[p]) and (bad == 0 or (expected[p] == 0 and p not in got))
         failed |= not ok
         print(f"CHECK notes_{t} {p}: tsv_lines={expected[p]} bronze_rows={rows} bad_width={bad} -> {'OK' if ok else 'FAIL'}")
+    empty_p = [p for p in periods if expected[p] == 0]
+    if empty_p:
+        print(f"NOTE notes_{t}: periods with no data rows (header only or empty): {empty_p}")
     print(f"TABLE notes_{t}: loaded_periods={len(got)}/{len(periods)} total_rows={sum(r['rows'] for r in got.values())}")
 
 print("RESULT:", "FAIL" if failed else "ALL CHECKS PASSED")
