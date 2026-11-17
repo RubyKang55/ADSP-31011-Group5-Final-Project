@@ -82,7 +82,7 @@ Augment (FRED, prices…) ─┘                     │
 
 *Roles for Gain, Misa and Ellena are a suggested remapping. Confirm with the team.*
 
-## 4. Status (2026-11-13)
+## 4. Status (2026-11-17)
 
 | Item | Status |
 |---|---|
@@ -93,6 +93,7 @@ Augment (FRED, prices…) ─┘                     │
 | EDGAR landing (`companyfacts`, `submissions`, `company_tickers.json`) | **Landed 2026-11-11** (2.79 GiB, sizes verified, manifest written) |
 | `bronze.edgar_*` Spark load | **Done** (`code/bronze_edgar.py`, all checks passed, see section 6) |
 | Notes data sets (option B) | **Done 2026-11-13.** 80 files landed and verified, 8 Bronze tables loaded (about 887.9 M rows), all checks passed, EDA done (see section 6 and the Week 8 section) |
+| Live poller for new 10-K and 10-Q filings (option C, professor confirmed it is wanted) | **In progress.** Feed format checked and `live_poller.py` run by hand on 2 filings (2026-11-17): zips and `companyfacts` landed, numbers ready. A new filing landed on its own at 11:15 Eastern with its numbers ready. `bronze_live.py` run on Dataproc (batch `6e11055a8e3d4fe2ba7ecf96fe130a32`, about 2 minutes, `ALL CHECKS PASSED`: 100 manifest rows, 3 ready, 97 seeded). Scheduling not set up. Design in the "Option C" section below |
 | Silver and later layers, Snowflake, Streamlit, Claude over MCP | Not started (other members) |
 
 ## 5. How to run Ruby's part
@@ -111,6 +112,9 @@ Run everything in **Cloud Shell** (nothing runs on a laptop). Project `sec-fin-l
 | 7. EDGAR Bronze | `bash code/submit_batch.sh bronze_edgar.py --date=20261111` (add `--check-only` to recheck without reloading) | `bronze/edgar_*` tables, `ALL CHECKS PASSED` |
 | 8. Land Notes (all 80) | `SEC_CONTACT_EMAIL=<you> bash code/04_notes_pilot.sh all` (resumable, skips files in the manifest) | 80 ZIPs in `landing/notes/`, manifest `manifest/notes_manifest.csv` |
 | 9. Notes Bronze | `bash code/submit_batch.sh bronze_notes.py --files=all` (or `--files=2009q4,2026_10` for a pilot) | `bronze/notes_{sub,tag,dim,ren,cal,pre,num,txt}`, `ALL CHECKS PASSED` |
+| 10. Check the live feeds (read-only) | `SEC_CONTACT_EMAIL=<you> bash code/05_check_live_feed.sh`, then `bash code/06_check_live_filing.sh` | Prints feed format, and for one new filing the zip contents and whether `companyfacts` has it |
+| 11. Live poller | `python3 code/live_poller.py --bucket sec-fin-lakehouse-g5-lake` (dry run). Once: add `--seed-only --apply`. Then `--apply --max-new 3` | New filings land in `landing/live/<date>/`, numbers in `landing/live_companyfacts/<date>/`, rows in `manifest/live_manifest.csv` |
+| 12. Live Bronze (daily) | `bash code/submit_batch.sh bronze_live.py` (add `--check-only` to recheck) | `bronze/live_filings`, `bronze/live_companyfacts`, `ALL CHECKS PASSED` |
 | Lost the log? | `bash code/get_batch_output.sh <BATCH_ID> "^TABLE\|^RESULT"` | Reprints saved driver output |
 
 ### What each piece does
@@ -128,10 +132,14 @@ gs://sec-fin-lakehouse-g5-lake/
   landing/fsds/2009q1.zip … 2026q3.zip     # raw, never edited (71 files)
   landing/edgar/ , landing/reference/       # EDGAR bulk files and ticker file, dated names
   landing/notes/                           # 80 Notes ZIPs, raw
+  landing/live/<date>/<adsh>-xbrl.zip      # live poller: each new filing's XBRL zip, raw
+  landing/live_companyfacts/<date>/        # live poller: companyfacts JSON once a filing's numbers are available
   manifest/{fsds,edgar,notes}_manifest.csv
+  manifest/live_manifest.csv               # live poller: one row per filing seen (also the "already seen" list)
   lakehouse/bronze/{sub,num,tag,pre}/       # FSDS, Delta, partitioned by _quarter
   lakehouse/bronze/edgar_*/                 # EDGAR, one row per JSON file
   lakehouse/bronze/notes_*/                 # Notes (8 tables), partitioned by _period
+  lakehouse/bronze/live_*/                  # live filings and live companyfacts (2 tables)
   code/  jars/  eda/  eda_notes/
 ```
 
@@ -222,7 +230,7 @@ Notes: the duplicate and balance-sheet queries use consolidated facts only (`cor
 | Sources land unchanged with a manifest (`file, bytes, sha256, fetched_at`) | **Met** |
 | Bronze checks: rows = TSV lines; each manifest file loaded exactly once | **Met** |
 | Idempotent reruns | **Met** (`replaceWhere`; manifest skip) |
-| EDGAR APIs: companyfacts, submissions, Auto Loader, daily increments | **Partly met.** Bulk files landed and loaded into Bronze with checks (2026-11-11). Daily increments and the new-filing poller are not started. Auto Loader is Databricks-only, so incremental loading would be a Spark job over landed files |
+| EDGAR APIs: companyfacts, submissions, Auto Loader, daily increments | **Partly met.** Bulk files landed and loaded into Bronze with checks (2026-11-11). The new-filing poller is in progress (see Option C): run by hand on 2 filings, not scheduled yet. Auto Loader is Databricks-only, so incremental loading would be a Spark job over landed files |
 | Snowflake reads Gold and Platinum with no copy (Iceberg and Unity Catalog) | Not started. Unity Catalog is Databricks-only, but Snowflake's documented **"Delta Direct"** feature creates Iceberg tables straight from Delta files in Cloud Storage (catalog integration with `CATALOG_SOURCE = OBJECT_STORE`, `TABLE_FORMAT = DELTA`, plus a GCS external volume). So Gold and Platinum can stay Delta on our bucket. Found in Snowflake docs, **not yet tested** |
 | EDA questions answered with real numbers on full history | **Partly met.** Six Bronze questions answered (section 6). Revenue per pilot company and companyfacts vs NUM wait for Silver and EDGAR |
 
@@ -236,9 +244,23 @@ Proposal score 9/10. The gap he named is **scale**: 32 GB fits on a laptop disk,
 |---|---|---|---|
 | **A. Full history through PySpark on Databricks** | Run all 240 M rows, compute ratios for **every** company, filter in the app | Bronze already holds all 71 quarters (240,782,169 rows) via PySpark. Silver to Platinum must compute for all companies. The pilot industry is only an app filter | Bronze done. Silver to Platinum not built. Platform: professor confirmed Dataproc (open-source Spark) is acceptable |
 | **B. Add the much larger Financial Statement and Notes data sets** | More volume | Same pattern as FSDS: download script plus Bronze job. 80 ZIPs (67 quarterly, 2009 Q1 to 2025 Q3, plus 13 monthly, Oct 2025 to Oct 2026), about 26.9 GB compressed (25.0 GiB), 4.7 times the FSDS archives. Largest file 810 MiB (2021 Q1). Extracted size not measured (about 150 GB at the FSDS ratio, an estimate) | **Done 2026-11-13.** All 80 files landed and verified, all 8 tables loaded into Bronze (about 887.9 M rows) with every check passed, EDA done. Details in section 6, section 7 and the Notes EDA results below |
-| **C. Live poller on EDGAR's latest-filings feed** | New 10-Qs and 10-Ks flow through as they post | Needs a scheduled job that polls the feed and lands new filings. Feed URL and format not verified | Not started. Bulk EDGAR files are being landed first |
+| **C. Live poller on EDGAR's latest-filings feed** | New 10-Qs and 10-Ks flow through as they post | A poller reads the SEC XBRL feed and lands each new 10-K, 10-K/A, 10-Q and 10-Q/A, then a daily Spark job loads it to Bronze. See "Option C" below | **In progress** (professor confirmed 2026-11-17 that live pulling is wanted). Poller run by hand (3 filings landed), `bronze_live.py` run on Dataproc with all checks passed. Scheduling still to do |
 
-**Our plan:** A is the core of the project, so it is the commitment. Add **B** as the cheapest extra scale (it reuses the download and Bronze code). Add **C** only if time allows. Ask the professor whether A alone is enough.
+**Our plan:** A is the core of the project, so it is the commitment. B is done. C is now also in scope because the professor asked for it.
+
+### Option C: live poller (design and verified facts)
+
+**Source (checked 2026-11-17).** The SEC XBRL feed `https://www.sec.gov/Archives/edgar/usgaap.rss.xml` lists up to 200 of the latest filings that carry financial statements and refreshes every 10 minutes. Each item has form type, CIK, accession number (`adsh`), filing date, period, assigned SIC, fiscal year end, and a link to the filing's `-xbrl.zip`. It lists every form type, so the poller keeps 10-K, 10-K/A, 10-Q and 10-Q/A (amendments keep the numbers correct). The Latest Filings Atom feed (`browse-edgar?action=getcurrent&type=10-Q&output=atom`) also works and returns 10-Q/A with a 10-Q filter, but it has no SIC and no data link. SEC rules: a descriptive User-Agent and at most 10 requests per second.
+
+**What gets loaded.** The XBRL zip holds the taxonomy files, the filing as a `.htm` with the numbers inline, and the exhibits, and no separate XBRL instance file. Parsing numbers from the HTML is the hard route, so Silver does not do it. Instead: (1) the poller lands the zip unchanged as the raw record, and (2) it asks the `companyfacts` API for that company and lands the JSON as soon as the filing's accession number appears in it (same shape as `edgar_companyfacts`, so Silver reuses that parser). Lag measured on a live filing (2026-11-17): accepted 11:03 Eastern, seen in the feed and its `companyfacts` numbers already present at 11:15 Eastern, so at most about 12 minutes end to end (the poll interval was 10 minutes, so the true lag is lower). One sample. Note the feed's filing date for that filing was the day before its acceptance date, so Silver should use the accepted time for freshness. The manifest records `cf_status`: `pending`, `ready`, `gave_up` (after 48 hours) or `seeded`.
+
+**Flow.** `live_poller.py` (hand-run now; later Cloud Scheduler plus Cloud Run every 10 minutes) lands files and updates `manifest/live_manifest.csv`. `bronze_live.py` runs once a day, early morning US Central, never at the same time as another Spark batch (only one Serverless batch fits the CPU quota), and writes `bronze.live_filings` (one row per manifest row) and `bronze.live_companyfacts`. Checks: manifest lines equal Bronze rows, field counts, unique `adsh`, every landed zip matches the manifest size, every ready filing's `companyfacts` file is loaded once and contains its accession number.
+
+**Run once before going live:** `live_poller.py --seed-only --apply` marks the filings already in the feed as seen so only later filings are landed. Done 2026-11-17 (99 filings in the manifest: 2 practice landings and 97 seeded).
+
+**Silver (live part).** Silver keeps one row per `adsh`, the latest filing wins, and a filing that a later amendment replaces is marked superseded. Live filings follow the same rule against the quarterly FSDS file. Silver for live filings starts with the metadata and the `cf_status` flag, and takes numbers from `live_companyfacts`.
+
+**Limits and unverified.** The feed holds only the latest 200 items, so a long gap (or a very busy filing day) could miss filings: poll often, and a catch-up from the SEC daily index is not built or verified. Two runs at once would overwrite each other's manifest (a lock comes with scheduling). `live_poller.py` uses the `gcloud` command, so it runs in Cloud Shell until the storage calls are swapped for the Python library on Cloud Run. Cost of the scheduled version is not measured: check Billing.
 
 **Claude over MCP is a commitment, not "if feasible".** Update the proposal wording from "if feasible" to "will". Owners: Misa and Ellena. Scope in two tiers:
 
@@ -288,7 +310,7 @@ Status: none of the MCP pieces are built yet (Misa and Ellena). Every "Yes" abov
 1. Hand Bronze (FSDS, EDGAR, Notes) to Gain for Silver, using the quirks in section 7. Silver must skip empty EDGAR files, take the CIK from the file name, and keep the latest filing per fact.
 2. Misa and Ellena: test Snowflake "Delta Direct" against the bucket, then the semantic view and the Claude over MCP tools (section "What Claude over MCP can and cannot answer").
 3. After Silver: revenue per pilot company and quarter, and a check of EDGAR `companyfacts` against FSDS `num`.
-4. Option C (live EDGAR poller) only if time allows.
+4. Option C (live EDGAR poller): the poller and `bronze_live.py` both ran successfully by hand; next, schedule both (Cloud Scheduler for the poller, a daily early-morning batch for `bronze_live.py`). Tell Gain the live table will include amendments.
 5. Ask the professor whether the compute zone `us-central1-a` must be pinned.
 6. EDGAR bulk URLs used: `https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip`, `https://www.sec.gov/Archives/edgar/daily-index/bulkdata/submissions.zip`, `https://www.sec.gov/files/company_tickers.json` (rebuilt nightly by the SEC).
 
