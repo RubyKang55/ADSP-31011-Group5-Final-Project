@@ -21,7 +21,7 @@ Done when: the summary shows new filings landed, `gcloud storage ls gs://<bucket
 the manifest has a row for each with a sha256.
 
 SEC rules: descriptive User-Agent with a contact (read from SEC_CONTACT_EMAIL, never printed), at most 10 requests per
-second (this makes about 5), stop at once on HTTP 403 or 429. By default it uses the gcloud CLI for storage (Cloud Shell).
+second (this makes about 5), stop at once on HTTP 403; on HTTP 429 wait 30 seconds and retry once per run, then stop. By default it uses the gcloud CLI for storage (Cloud Shell).
 With the environment variable STORE=lib it uses the google-cloud-storage library instead (Cloud Run), and then also takes a
 lock object (manifest/live_poller.lock, taken over after 20 minutes) so two runs at the same time cannot overwrite each
 other's manifest. With the gcloud store there is no lock: run one copy at a time by hand.
@@ -42,12 +42,13 @@ COLS = ["adsh", "cik", "form", "filing_date", "period", "sic", "fiscal_year_end"
 
 
 class Blocked(Exception):
-    """The SEC answered 403 or 429. Stop at once; do not retry."""
+    """The SEC answered 403, or 429 twice in one run. Stop; the next scheduled run tries again."""
 
 
 class Http:
-    def __init__(self, user_agent, pause=0.25):
-        self.ua, self.pause = user_agent, pause
+    def __init__(self, user_agent, pause=0.25, wait429=30):
+        self.ua, self.pause, self.wait429 = user_agent, pause, wait429
+        self.retried_429 = False  # one 429 retry per run in total, so we never hammer a throttled address
 
     def get(self, url, tries=3):
         for i in range(tries):
@@ -57,6 +58,12 @@ class Http:
                 with urllib.request.urlopen(req, timeout=60) as r:
                     return r.read()
             except urllib.error.HTTPError as e:
+                if e.code == 429 and not self.retried_429:
+                    # 2026-11-19: 2 of 180 runs got a 429 on the first request. Wait once, then try again.
+                    self.retried_429 = True
+                    print("  HTTP 429: waiting %ds, then one retry" % self.wait429, file=sys.stderr)
+                    time.sleep(self.wait429)
+                    continue
                 if e.code in (403, 429):
                     raise Blocked("HTTP %d from the SEC for %s" % (e.code, url))
                 if e.code == 404:
@@ -210,51 +217,58 @@ def run(a, http, store, now):
             save_manifest(store, rows, mpath)
         return summary
 
-    # 1) land new filings (newest first, at most max_new)
-    for f in new[: a.max_new]:
-        path = "%s/landing/live/%s/%s-xbrl.zip" % (base, f["filing_date"] or "unknown", f["adsh"])
-        print("new: %s %s cik=%s filed=%s" % (f["form"], f["adsh"], f["cik"], f["filing_date"]))
-        if not a.apply:
-            continue
-        data = http.get(f["zip_url"])
-        if not data:
-            print("  zip not available yet, will try on the next run")
-            continue
-        store.put_bytes(data, path)
-        rows.append(dict(f, zip_gcs_path=path, zip_bytes=str(len(data)), zip_sha256=hashlib.sha256(data).hexdigest(),
-                         first_seen_utc=iso(now), cf_status="pending", cf_gcs_path="", cf_ready_utc=""))
-        summary["new_landed"] += 1
-    if len(new) > a.max_new:
-        print("%d more new filings wait for the next run (--max-new %d)" % (len(new) - a.max_new, a.max_new))
+    try:
+        # 1) land new filings (newest first, at most max_new)
+        for f in new[: a.max_new]:
+            path = "%s/landing/live/%s/%s-xbrl.zip" % (base, f["filing_date"] or "unknown", f["adsh"])
+            print("new: %s %s cik=%s filed=%s" % (f["form"], f["adsh"], f["cik"], f["filing_date"]))
+            if not a.apply:
+                continue
+            data = http.get(f["zip_url"])
+            if not data:
+                print("  zip not available yet, will try on the next run")
+                continue
+            store.put_bytes(data, path)
+            rows.append(dict(f, zip_gcs_path=path, zip_bytes=str(len(data)), zip_sha256=hashlib.sha256(data).hexdigest(),
+                             first_seen_utc=iso(now), cf_status="pending", cf_gcs_path="", cf_ready_utc=""))
+            summary["new_landed"] += 1
+        if len(new) > a.max_new:
+            print("%d more new filings wait for the next run (--max-new %d)" % (len(new) - a.max_new, a.max_new))
 
-    # 2) pending filings: ask companyfacts, one request per company per run
-    by_cik = {}
-    for r in rows:
-        if r["cf_status"] == "pending":
-            by_cik.setdefault(r["cik"], []).append(r)
-    for cik, group in by_cik.items():
-        data = None
-        if a.apply:
-            data = http.get(CF_URL.format(cik=cik))
-        text = data.decode("utf-8", "replace") if data else ""
-        for r in group:
-            if a.apply and ('"accn":"%s"' % r["adsh"]) in text:
-                cpath = "%s/landing/live_companyfacts/%s/CIK%s_%s.json" % (base, now.strftime("%Y-%m-%d"), cik, now.strftime("%H%M%S"))
-                store.put_bytes(data, cpath)
-                r.update(cf_status="ready", cf_gcs_path=cpath, cf_ready_utc=iso(now))
-                summary["cf_ready"] += 1
-                print("numbers ready: %s (cik %s)" % (r["adsh"], cik))
-            elif a.apply:
-                age = now - datetime.strptime(r["first_seen_utc"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-                if age > timedelta(hours=a.give_up_hours):
-                    r["cf_status"] = "gave_up"
-                    summary["cf_gave_up"] += 1
-                    print("gave up waiting for numbers: %s" % r["adsh"])
+        # 2) pending filings: ask companyfacts, one request per company per run
+        by_cik = {}
+        for r in rows:
+            if r["cf_status"] == "pending":
+                by_cik.setdefault(r["cik"], []).append(r)
+        for cik, group in by_cik.items():
+            data = None
+            if a.apply:
+                data = http.get(CF_URL.format(cik=cik))
+            text = data.decode("utf-8", "replace") if data else ""
+            for r in group:
+                if a.apply and ('"accn":"%s"' % r["adsh"]) in text:
+                    cpath = "%s/landing/live_companyfacts/%s/CIK%s_%s.json" % (base, now.strftime("%Y-%m-%d"), cik, now.strftime("%H%M%S"))
+                    store.put_bytes(data, cpath)
+                    r.update(cf_status="ready", cf_gcs_path=cpath, cf_ready_utc=iso(now))
+                    summary["cf_ready"] += 1
+                    print("numbers ready: %s (cik %s)" % (r["adsh"], cik))
+                elif a.apply:
+                    age = now - datetime.strptime(r["first_seen_utc"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                    if age > timedelta(hours=a.give_up_hours):
+                        r["cf_status"] = "gave_up"
+                        summary["cf_gave_up"] += 1
+                        print("gave up waiting for numbers: %s" % r["adsh"])
+                    else:
+                        summary["cf_pending"] += 1
                 else:
                     summary["cf_pending"] += 1
-            else:
-                summary["cf_pending"] += 1
-        # companyfacts fetch for the same company can land one file that covers several filings; that is fine
+            # companyfacts fetch for the same company can land one file that covers several filings; that is fine
+    except Blocked:
+        # The SEC said 403 or 429: keep what was already landed in the manifest, then stop.
+        if a.apply:
+            save_manifest(store, rows, mpath)
+            print("saved progress to the manifest before stopping")
+        raise
 
     if a.apply:
         save_manifest(store, rows, mpath)

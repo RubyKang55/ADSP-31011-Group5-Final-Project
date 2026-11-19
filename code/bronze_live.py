@@ -26,7 +26,11 @@ Run (once a day, early morning, never at the same time as another Spark batch): 
 Recheck without loading:                                                         bash submit_batch.sh bronze_live.py --check-only
 Local test only (not used on Google Cloud): --root <folder> --format parquet
 
-Status: written 2026-11-17, logic tested locally on made-up files with plain Spark; NOT yet run on Dataproc or the bucket.
+The manifest is read once at the start and the same snapshot is used for every check, because the poller may rewrite it
+while this job runs.
+
+Status: ran on Dataproc 2026-11-17 and 2026-11-18 (all checks passed); scheduled daily by Cloud Scheduler job
+live-bronze-daily. The one-snapshot change was added on 2026-11-18 and tested locally with plain Spark.
 """
 import argparse, sys
 from pyspark.sql import SparkSession, functions as F
@@ -58,15 +62,18 @@ def try_read(fn):
 
 
 # ---- manifest -> live_filings
-raw = spark.read.text(MANIFEST)
-header = raw.limit(1).collect()[0][0]
+# Read the manifest ONCE and keep that snapshot for the whole run. The poller can rewrite the file while this job runs
+# (it runs every 10 minutes), and reading it several times gave different versions in one run (2026-11-18).
+snapshot = [r[0] for r in spark.read.text(MANIFEST).collect() if len(r[0]) > 0]
+header = snapshot[0]
 cols = header.split(",")
 ncols = len(cols)
-lines = raw.where(F.length("value") > 0)
-data_lines = lines.count() - 1
-print(f"Manifest: {data_lines} data lines, {ncols} columns")
+lines = spark.createDataFrame([(s,) for s in snapshot], ["value"])
+data_lines = len(snapshot) - 1
+print(f"Manifest: {data_lines} data lines, {ncols} columns (one snapshot used for the whole run)")
 
-man = spark.read.csv(MANIFEST, header=True, inferSchema=False).fillna("")
+man = spark.read.csv(spark.sparkContext.parallelize(snapshot, 1), header=True, inferSchema=False).fillna("").cache()
+man.count()
 FPATH = f"{OUT}/live_filings"
 if not a.check_only:
     (man.withColumn("_source_file", F.lit(MANIFEST)).withColumn("_ingested_at", F.current_timestamp())
