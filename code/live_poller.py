@@ -25,20 +25,61 @@ second (this makes about 5), stop at once on HTTP 403; on HTTP 429 wait 30 secon
 With the environment variable STORE=lib it uses the google-cloud-storage library instead (Cloud Run), and then also takes a
 lock object (manifest/live_poller.lock, taken over after 20 minutes) so two runs at the same time cannot overwrite each
 other's manifest. With the gcloud store there is no lock: run one copy at a time by hand.
-Status: run by hand in Cloud Shell on 2026-11-17 (gcloud store). The LibStore and the lock were added afterwards and are
-tested with mocks only, NOT yet run on Cloud Run.
+Status: running on Cloud Run every 10 minutes since 2026-11-17 (LibStore and the lock included). On 2026-11-20 it was extended
+to 8-K and 8-K/A: for those it keeps only the details (company name, filing page link, and a description built from the
+filing page's "Items" line, with Item 9.01 dropped when another item is listed), downloads no zip, asks for no numbers and
+sets cf_status = not_applicable; --max-8k (default 30) caps the page requests per run. The first run on the new code
+recorded 30 8-Ks and the rest of the backlog followed over the next runs.
 """
-import argparse, csv, hashlib, io, os, subprocess, sys, tempfile, time, urllib.error, urllib.request
+import argparse, csv, hashlib, html, io, os, re, subprocess, sys, tempfile, time, urllib.error, urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 
 FEED_URL = "https://www.sec.gov/Archives/edgar/usgaap.rss.xml"
 CF_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
-FORMS = {"10-K", "10-K/A", "10-Q", "10-Q/A"}
+FIN_FORMS = {"10-K", "10-K/A", "10-Q", "10-Q/A"}   # financial reports: land the zip, then ask companyfacts for the numbers
+EVENT_FORMS = {"8-K", "8-K/A"}                      # news notices: keep only the details (no zip, no numbers)
+FORMS = FIN_FORMS | EVENT_FORMS
 EDGAR_NS = "{https://www.sec.gov/Archives/edgar}"
 COLS = ["adsh", "cik", "form", "filing_date", "period", "sic", "fiscal_year_end", "accepted", "zip_url",
-        "zip_gcs_path", "zip_bytes", "zip_sha256", "first_seen_utc", "cf_status", "cf_gcs_path", "cf_ready_utc"]
-# cf_status: pending (asking companyfacts), ready (landed), gave_up (not seen in time), seeded (in feed at first run, not landed)
+        "zip_gcs_path", "zip_bytes", "zip_sha256", "first_seen_utc", "cf_status", "cf_gcs_path", "cf_ready_utc",
+        "company_name", "filing_link", "description"]
+# cf_status: pending (asking companyfacts), ready (landed), gave_up (not seen in time), seeded (in feed at first run, not landed),
+#            not_applicable (8-K: no financial statements, details only)
+ITEMS_RE = re.compile(r'<div class="infoHead">Items</div>\s*<div class="info">(.*?)</div>', re.S | re.I)
+FORM_LABEL = {"10-K": "Annual report", "10-K/A": "Amended annual report",
+              "10-Q": "Quarterly report", "10-Q/A": "Amended quarterly report"}
+
+
+def parse_items(html_bytes):
+    """Text of the 'Items' box on a filing's index page, e.g. 'Item 5.02: Departure of Directors or Certain Officers; ...'.
+    Returns '' when the box is missing or the page looks different: never raises."""
+    try:
+        m = ITEMS_RE.search(html_bytes.decode("utf-8", "replace"))
+        if not m:
+            return ""
+        text = re.sub(r"<br\s*/?>", "; ", m.group(1), flags=re.I)
+        text = html.unescape(re.sub(r"<[^>]+>", "", text))
+        text = re.sub(r"\s+", " ", text).strip(" ;")
+        # Item 9.01 only says that exhibits are attached: drop it when another item is listed, keep it when it is the only one.
+        parts = [p for p in re.split(r";\s*(?=Item \d)", text) if p.strip()]
+        kept = [p for p in parts if not p.startswith("Item 9.01")]
+        text = "; ".join(kept or parts)
+        return text if len(text) <= 300 else text[:297].rstrip(" ;") + "..."
+    except Exception:
+        return ""
+
+
+def index_url(cik, adsh):
+    return "https://www.sec.gov/Archives/edgar/data/%d/%s/%s-index.htm" % (int(cik), adsh.replace("-", ""), adsh)
+
+
+def describe(form, items=""):
+    """Short plain-language description for the feed. Never empty."""
+    if form in FORM_LABEL:
+        return FORM_LABEL[form]
+    prefix = "Amended 8-K" if form == "8-K/A" else "8-K"
+    return "%s: %s" % (prefix, items) if items else "%s (see filing for details)" % prefix
 
 
 class Blocked(Exception):
@@ -173,7 +214,8 @@ def parse_feed(xml_bytes):
         out.append({"adsh": g("accessionNumber"), "cik": g("cikNumber").zfill(10), "form": g("formType"),
                     "filing_date": filed, "period": g("period"), "sic": g("assignedSic"),
                     "fiscal_year_end": g("fiscalYearEnd"), "accepted": g("acceptanceDatetime"),
-                    "zip_url": enc.get("url") if enc is not None else ""})
+                    "zip_url": enc.get("url") if enc is not None else "",
+                    "company_name": g("companyName"), "filing_link": (it.findtext("link") or "").strip()})
     return out
 
 
@@ -203,14 +245,23 @@ def run(a, http, store, now):
     feed = parse_feed(http.get(FEED_URL))
     wanted = [f for f in feed if f["form"] in FORMS]
     new = [f for f in wanted if f["adsh"] not in seen]
-    print("feed: %d filings, %d are 10-K/10-Q forms, %d not seen before; manifest has %d rows"
-          % (len(feed), len(wanted), len(new), len(rows)))
-    summary = {"new_landed": 0, "seeded": 0, "cf_ready": 0, "cf_pending": 0, "cf_gave_up": 0}
+    new_fin = [f for f in new if f["form"] in FIN_FORMS]
+    new_ev = [f for f in new if f["form"] in EVENT_FORMS]
+    print("feed: %d filings, %d are 10-K/10-Q/8-K forms, %d not seen before (%d financial, %d 8-K); manifest has %d rows"
+          % (len(feed), len(wanted), len(new), len(new_fin), len(new_ev), len(rows)))
+    summary = {"new_landed": 0, "events_added": 0, "seeded": 0, "cf_ready": 0, "cf_pending": 0, "cf_gave_up": 0}
+
+    # Same format for every row: fill the new columns of rows written before they existed (nothing is downloaded).
+    for r in rows:
+        if not r.get("description") and r["form"] in FORM_LABEL:
+            r["description"] = describe(r["form"])
+        if not r.get("filing_link") and r.get("cik") and r.get("adsh"):
+            r["filing_link"] = index_url(r["cik"], r["adsh"])
 
     if a.seed_only:
         for f in new:
             rows.append(dict(f, zip_gcs_path="", zip_bytes="", zip_sha256="", first_seen_utc=iso(now),
-                             cf_status="seeded", cf_gcs_path="", cf_ready_utc=""))
+                             cf_status="seeded", cf_gcs_path="", cf_ready_utc="", description=describe(f["form"])))
         summary["seeded"] = len(new)
         print("seed-only: %d filings marked as seen, nothing downloaded" % len(new))
         if a.apply:
@@ -219,7 +270,7 @@ def run(a, http, store, now):
 
     try:
         # 1) land new filings (newest first, at most max_new)
-        for f in new[: a.max_new]:
+        for f in new_fin[: a.max_new]:
             path = "%s/landing/live/%s/%s-xbrl.zip" % (base, f["filing_date"] or "unknown", f["adsh"])
             print("new: %s %s cik=%s filed=%s" % (f["form"], f["adsh"], f["cik"], f["filing_date"]))
             if not a.apply:
@@ -230,10 +281,30 @@ def run(a, http, store, now):
                 continue
             store.put_bytes(data, path)
             rows.append(dict(f, zip_gcs_path=path, zip_bytes=str(len(data)), zip_sha256=hashlib.sha256(data).hexdigest(),
-                             first_seen_utc=iso(now), cf_status="pending", cf_gcs_path="", cf_ready_utc=""))
+                             first_seen_utc=iso(now), cf_status="pending", cf_gcs_path="", cf_ready_utc="",
+                             description=describe(f["form"])))
             summary["new_landed"] += 1
-        if len(new) > a.max_new:
-            print("%d more new filings wait for the next run (--max-new %d)" % (len(new) - a.max_new, a.max_new))
+        if len(new_fin) > a.max_new:
+            print("%d more new filings wait for the next run (--max-new %d)" % (len(new_fin) - a.max_new, a.max_new))
+
+        # 1b) new 8-Ks: no zip and no numbers; read the 'Items' line from the filing's index page for the description
+        for f in new_ev[: a.max_8k]:
+            link = f.get("filing_link") or index_url(f["cik"], f["adsh"])
+            print("new 8-K: %s %s cik=%s filed=%s" % (f["form"], f["adsh"], f["cik"], f["filing_date"]))
+            if not a.apply:
+                continue
+            page = http.get(link)
+            if page is None:
+                print("  filing page not available yet, will try on the next run")
+                continue
+            items = parse_items(page)
+            if not items:
+                print("  no Items line found on the page; using the plain label")
+            rows.append(dict(f, filing_link=link, zip_gcs_path="", zip_bytes="", zip_sha256="", first_seen_utc=iso(now),
+                             cf_status="not_applicable", cf_gcs_path="", cf_ready_utc="", description=describe(f["form"], items)))
+            summary["events_added"] += 1
+        if len(new_ev) > a.max_8k:
+            print("%d more new 8-Ks wait for the next run (--max-8k %d)" % (len(new_ev) - a.max_8k, a.max_8k))
 
         # 2) pending filings: ask companyfacts, one request per company per run
         by_cik = {}
@@ -283,7 +354,8 @@ def main():
     ap.add_argument("--bucket", required=True)
     ap.add_argument("--apply", action="store_true", help="write to the bucket (without it: dry run)")
     ap.add_argument("--seed-only", action="store_true", help="mark filings now in the feed as seen, download nothing")
-    ap.add_argument("--max-new", type=int, default=3, help="land at most this many new filings per run")
+    ap.add_argument("--max-new", type=int, default=3, help="land at most this many new 10-K/10-Q filings per run")
+    ap.add_argument("--max-8k", type=int, default=30, help="record at most this many new 8-Ks per run (one page request each)")
     ap.add_argument("--give-up-hours", type=float, default=48, help="stop asking companyfacts after this long")
     a = ap.parse_args()
     email = os.environ.get("SEC_CONTACT_EMAIL")

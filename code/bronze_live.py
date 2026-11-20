@@ -29,10 +29,12 @@ Local test only (not used on Google Cloud): --root <folder> --format parquet
 The manifest is read once at the start and the same snapshot is used for every check, because the poller may rewrite it
 while this job runs.
 
-Status: ran on Dataproc 2026-11-17 and 2026-11-18 (all checks passed); scheduled daily by Cloud Scheduler job
-live-bronze-daily. The one-snapshot change was added on 2026-11-18 and tested locally with plain Spark.
+Status: scheduled daily by Cloud Scheduler job live-bronze-daily; scheduled and hand-run loads passed all checks on
+2026-11-19 and 2026-11-20. The one-snapshot change was added on 2026-11-18. On 2026-11-20 the field-width check was changed
+to count fields with a CSV reader, because the manifest now has quoted company names that contain commas (run on Dataproc
+the same day, all checks passed with 8-K rows in the manifest).
 """
-import argparse, sys
+import argparse, csv, sys
 from pyspark.sql import SparkSession, functions as F
 from pyspark.sql.utils import AnalysisException
 
@@ -68,7 +70,6 @@ snapshot = [r[0] for r in spark.read.text(MANIFEST).collect() if len(r[0]) > 0]
 header = snapshot[0]
 cols = header.split(",")
 ncols = len(cols)
-lines = spark.createDataFrame([(s,) for s in snapshot], ["value"])
 data_lines = len(snapshot) - 1
 print(f"Manifest: {data_lines} data lines, {ncols} columns (one snapshot used for the whole run)")
 
@@ -81,7 +82,8 @@ if not a.check_only:
 back = spark.read.format(FMT).load(FPATH)
 n_rows = back.count()
 
-bad_width = lines.where(F.col("value") != F.lit(header)).where(F.size(F.split("value", ",", -1)) != ncols).count()
+# Count fields the way a CSV reader does: a quoted company name such as "Aether Holdings, Inc." is one field, not two.
+bad_width = sum(1 for row in csv.reader(snapshot[1:]) if len(row) != ncols)
 empty_adsh = back.where(F.col("adsh") == "").count()
 dup_adsh = n_rows - back.select("adsh").distinct().count()
 ok1 = n_rows == data_lines and bad_width == 0 and empty_adsh == 0 and dup_adsh == 0
