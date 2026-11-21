@@ -54,13 +54,27 @@ def companies():
     df = q("SELECT * FROM companies")
     df['label'] = (df['display_name'].fillna('CIK ' + df['cik'])
                    + df['ticker'].fillna('').map(lambda t: '  (%s)' % t if t else '') + '  · CIK ' + df['cik'])
-    return df.sort_values(['latest_total_assets'], ascending=False, na_position='last').reset_index(drop=True)
+    # Companies scored within the last year first (largest revenue first), then everyone else.
+    newest = df['latest_cal_index'].max()
+    df['_recent'] = df['latest_cal_index'] >= newest - 4
+    return (df.sort_values(['_recent', 'latest_revenue_ttm'], ascending=[False, False], na_position='last')
+            .drop(columns='_recent').reset_index(drop=True))
 
 
 @st.cache_data(show_spinner=False)
 def quarters():
     return q("""SELECT cal_index, any_value(cal_label) AS cal_label, count(*) FILTER (WHERE health_score IS NOT NULL) AS scored
                 FROM health GROUP BY cal_index HAVING scored > 0 ORDER BY cal_index DESC""")
+
+
+def default_quarter_position(qs, share=0.6):
+    """Newest quarter whose scored-company count is at least `share` of the best-covered quarter. The newest quarters
+    fill in slowly (companies file 40-90 days after quarter end and the SEC data sets are quarterly), so the very
+    latest quarter usually has only a handful of companies."""
+    if qs.empty:
+        return 0
+    ok = qs.index[qs['scored'] >= share * qs['scored'].max()]
+    return int(qs.index.get_loc(ok[0])) if len(ok) else 0
 
 
 @st.cache_data(show_spinner=False)
@@ -129,6 +143,39 @@ def compare_series(ciks, column):
     marks = ','.join('?' * len(ciks))
     return q("SELECT cik, cal_index, cal_label, %s AS value FROM health WHERE cik IN (%s) ORDER BY cal_index"
              % (column, marks), list(ciks))
+
+
+@st.cache_data(show_spinner=False)
+def peer_series(peer_level, peer_group_code, ratio):
+    """Peer-group median of one ratio for every quarter (from Platinum's industry_benchmark)."""
+    return q("""SELECT cal_index, cal_label, p50 AS peer_median, n FROM benchmarks
+                WHERE peer_level = ? AND peer_group_code = ? AND ratio = ? ORDER BY cal_index""",
+             [peer_level, peer_group_code, ratio])
+
+
+@st.cache_data(show_spinner=False)
+def market_medians(cal_index):
+    """All-company medians for one quarter, to compare an industry with the whole market."""
+    return q("""SELECT ratio, p50 AS market_median, n FROM benchmarks
+                WHERE peer_level = 'all' AND cal_index = ?""", [cal_index])
+
+
+@st.cache_data(show_spinner=False)
+def peers_of(peer_level, peer_group_code, cal_index):
+    """Every company scored in the same peer group and quarter (for the peer strip and the closest peers)."""
+    return q("""SELECT h.cik, c.display_name, c.ticker, h.health_score, h.health_band, h.trend_label,
+                       h.total_assets, h.revenue_ttm, h.net_margin, h.revenue_growth_yoy
+                FROM health h JOIN companies c USING (cik)
+                WHERE h.peer_level = ? AND h.peer_group_code = ? AND h.cal_index = ? AND h.health_score IS NOT NULL""",
+             [peer_level, peer_group_code, cal_index])
+
+
+@st.cache_data(show_spinner=False)
+def industry_filings(level, code, limit=400):
+    if not has('recent_filings'):
+        return pd.DataFrame()
+    return q("""SELECT f.*, c.display_name, c.ticker FROM recent_filings f JOIN companies c USING (cik)
+                WHERE %s = ? ORDER BY f.filing_date DESC LIMIT %d""" % (_industry_filter(level), int(limit)), [code])
 
 
 @st.cache_data(show_spinner=False)

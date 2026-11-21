@@ -8,10 +8,10 @@ bucket, PySpark on Dataproc Serverless through `code/submit_batch.sh`, a read-on
 behind an explicit flag plus a scope confirmation, never overwriting a published path, and hard checks that stop the
 job before anything is written.
 
-> **Status (2026-11-20):** code, a dashboard draft (on fictional sample data) and 16 unit tests are written; all 16
-> tests pass locally (Spark 3.5.3, Python 3.11, made-up data).
-> **Nothing has been run on Dataproc or Snowflake yet**, so no real Gold/Platinum numbers exist. The numbers quoted
-> below are Gain's published Silver checkpoints that the Gold job must reproduce, not Gold results.
+> **Status (2026-11-21):** Gold v1, Platinum v1 and the dashboard extract are **published on Dataproc with every
+> check passing** (results in section 5a). The dashboard runs on the real extract. 16 unit tests pass locally.
+> **Not done:** Snowflake (needs an account on GCP us-central1 and a bucket read grant) and the manual pilot
+> hand-check against sec.gov.
 
 ## 1. What this part answers
 
@@ -136,6 +136,51 @@ gcloud storage cp -r gs://sec-fin-lakehouse-g5-lake/lakehouse/serving/app_v1 app
 Done when each job prints `RESULT: ALL CHECKS PASSED ...` and, for publish runs, `POST-WRITE ROWS` equal to the
 preflight counts. Lost the log? `bash code/get_batch_output.sh <BATCH_ID> "^CHECK|^RESULT|^POST"`.
 
+On Windows, `code/submit_batch.ps1` does the same as `submit_batch.sh` (same runtime, service account, jars):
+`powershell -File code\submit_batch.ps1 gold_01_build_star_schema.py --publish --confirm-scope=gold_v1`.
+**Wait about 1–2 minutes between batches:** a batch submitted 28 seconds after the previous one finished was rejected
+with `Insufficient 'CPUS_ALL_REGIONS' quota. Requested 12.0, available 4.0` (nothing ran, nothing was written).
+
+## 5a. Results (Dataproc, 2026-11-21)
+
+| Step | Batch | Result |
+|---|---|---|
+| Gold preflight (read only) | `29eea09a23fb4a06b11ed4da96b0876a` | ALL CHECKS PASSED (34 checks), about 4 minutes |
+| Gold publish | `a01d6cfead5e4c4cac0900f883ed31a8` | ALL CHECKS PASSED; GOLD v1 PUBLISHED, about 5 minutes |
+| Platinum publish (first try) | `184795a637dd487e865c3f4f172d6016` | rejected at startup (CPU quota, see above); no code ran, nothing written |
+| Platinum publish | `778a337541374c65b327f19745676386` | ALL CHECKS PASSED (16 checks); PLATINUM v1 PUBLISHED |
+| Dashboard extract | `9806e78b17c6489db1e53871bb059dd1` | ALL CHECKS PASSED (11 checks); written to `serving/app_v1` |
+
+**Gold v1** (`gold/v1/`): `fact_financial` 2,368,173 rows (2,064,441 publishable, 303,732 withheld for review),
+equal to Silver row for row, with identical per-metric value sums and per-status counts; every foreign key resolves;
+Company Facts matches carried through (2,187,692 exact, 175,041 near-date). Dimensions: `dim_company` 28,350
+versions of 17,176 companies (5,355 current versions with a ticker), `dim_industry` 442 SIC codes,
+`dim_metric` 8, `dim_fiscal_period` 72, `dim_date` 10,227 days, `dim_filing` 440,233. No fact row needed the
+"unknown date" key.
+
+**Platinum v1** (`platinum/v1/`): `company_quarter_financials` 370,821 company-quarters (per-metric sums equal Gold),
+`company_quarter_health` 370,778 company × calendar-quarter rows, `peer_rank` 1,757,061 rows, `industry_benchmark`
+66,189 rows, `metric_catalog` 35 definitions. Ratio coverage (company-quarters with a value): liabilities/assets
+270,590; ROA 194,064; ROE 154,806; net margin 95,968; operating margin 85,597; revenue growth 79,620; OCF margin
+30,809; FCF margin 18,534. Revenue-based ratios are rarer because revenue is spread over competing tags in the metric
+map (Gain's `review_overlap` note) and TTM needs 4 publishable quarters.
+
+Scored companies per calendar year: 161 (2009), 201 (2010), 805 (2011), then about 1,700–3,500 a year from 2012 on
+(3,478 in 2022). Peer level used: almost always the 2-digit SIC group (for example 8,234 of 8,372 scored rows in
+2024); the division or all-company fallback is rare. Average score per year stays near 50, as a peer-relative score
+should. Latest quarter per company: Steady 1,545, Improving 516, Declining 602, Not enough history 1,426 (9,881 have
+no score yet). The newest quarters fill in slowly: CY2025 Q4 has 2,071 scored companies, CY2026 Q1 174, Q2 73, Q3 4,
+so the dashboard opens on the newest quarter with full coverage.
+
+**Pilot hand-check list** (printed by Platinum, SIC 7372, largest 25 by assets): Microsoft, Salesforce, Block,
+VMware, Adobe, ServiceNow, SS&C, Gen Digital, Shopify, Mobileye, Twilio and others, each with the source accession.
+Example: Adobe FY2025 Q4 (period ending 2025-11-30) revenue $6.194B, net income $1.856B, total assets $29.496B,
+accession `0000796343-26-000156`. **To do:** compare at least 20 of these with the filings on sec.gov and record
+the result here.
+
+**Dashboard extract** (`serving/app_v1/`, about 72 MB of Parquet): 13,970 companies, 370,778 health rows,
+370,821 financial rows, 66,189 benchmark rows, 41,901 recent filings (has_financial_data companies only).
+
 ## 6. Snowflake (`snowflake/`)
 
 | File | What it does |
@@ -150,11 +195,19 @@ any change made while running will be recorded here.
 
 ## 7. Dashboard (`app/`)
 
-A Streamlit draft that the team can refine (agreed 2026-11-20): **Industry overview** (strongest/weakest, band split,
-profitability-vs-growth quadrant, industry trend with quartile band, ranked table), **Company** (health score and
-trend, pillar meters vs a year ago, TTM revenue/income/cash flow/balance sheet, peer comparison, Ruby's recent SEC
-filings feed with the attention flag shown only for the last 12 months), **Compare** (up to 5 companies), and
-**Methodology**. Every chart has a "View data" table. It reads the Parquet extract with DuckDB, so it runs on a laptop.
+A Streamlit draft that the team can refine (agreed 2026-11-20), styled after the SEC.gov palette (navy, federal blue,
+Public Sans; chart colors checked with a colorblind-safety validator). It says on every page that it is a student
+project not affiliated with the SEC, and uses no SEC logo.
+
+| Page | What it shows |
+|---|---|
+| Industry overview | KPI strip, band split, biggest movers vs a year ago, strongest/weakest, pillar heatmap (top 20 by revenue), profitability-vs-growth quadrant, industry trend with quartile band, industry vs all companies, latest filings, full ranked table (select a row to open the company) |
+| Company profile | score, band, trend and main driver; 8 KPI tiles with year-over-year changes; score history; pillar meters vs a year ago; position among all peers; four ratios vs the peer median over time; TTM revenue, quarterly revenue, net income, cash flow, balance sheet; peer comparison table; closest peers by size; Ruby's recent SEC filings (attention flag only for the last 12 months) |
+| Compare companies | up to 5 companies on one measure over time, plus a side-by-side table |
+| SEC filings feed | per industry and time window: what kinds of events were filed, filings needing attention, links to sec.gov |
+| Methodology | lineage, the score, data rules, definitions, coverage, limits |
+
+Every chart has a "View data" table. It reads the Parquet extract with DuckDB, so it runs on a laptop.
 
 ```bash
 pip install -r app/requirements.txt
@@ -187,7 +240,7 @@ they only need a rerun when Silver Enriched is republished. Exit code is non-zer
 
 ## 10. Open items
 
-- Run steps 1–3 on Dataproc and record the real counts and the pilot hand-check here.
+- Hand-check at least 20 pilot companies against sec.gov (list printed by `platinum_01`, see 5a).
 - Snowflake account (GCP us-central1) and the bucket read grant; run `snowflake/01–03` and record results.
 - Claude over MCP on top of `SEC_HEALTH_SV`: owners Misa and Ellena (Ruby's README); decide who sets up the server.
 - Dashboard layout feedback from the group (Ruby's question: company-first or industry-first main page).

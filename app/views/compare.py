@@ -1,4 +1,5 @@
 """Compare up to five companies on one measure over time (one axis, fixed color order = selection order)."""
+import pandas as pd
 import streamlit as st
 
 import charts
@@ -15,8 +16,9 @@ MEASURES = {
 
 
 def render():
-    st.markdown('<div class="kicker">Compare</div>', unsafe_allow_html=True)
-    st.title('Compare companies over time')
+    st.markdown(T.hero('Compare', 'Compare companies over time',
+                       'Pick up to five companies and one measure. Each company keeps its color while you change the '
+                       'selection.'), unsafe_allow_html=True)
     comp = data.companies()
     labels = dict(zip(comp['cik'], comp['label']))
     start = st.session_state.get('company_cik')
@@ -40,3 +42,25 @@ def render():
         st.caption('Colors follow the order you picked the companies and stay with them when you change the selection.')
     with st.expander('View data'):
         st.dataframe(wide.rename(columns=names).drop(columns='cal_index'), hide_index=True, use_container_width=True)
+    st.markdown(T.section('Latest scored quarter side by side'), unsafe_allow_html=True)
+    rows = []
+    for c in picks:
+        h = data.company_health(c)
+        h = h[h['health_score'].notna()]
+        if h.empty:
+            continue
+        r = h.iloc[-1]
+        rows.append({'Company': names.get(c, c), 'Quarter': r['cal_label'], 'Score': r['health_score'],
+                     'Band': r['health_band'], 'Trend': r['trend_label'], 'Revenue (TTM)': r['revenue_ttm'],
+                     'Net margin': 100 * r['net_margin'] if not T.is_missing(r['net_margin']) else None,
+                     'Revenue growth': 100 * r['revenue_growth_yoy'] if not T.is_missing(r['revenue_growth_yoy']) else None,
+                     'Liabilities / assets': 100 * r['liabilities_to_assets']
+                     if not T.is_missing(r['liabilities_to_assets']) else None,
+                     'Peer group': r['peer_group_name']})
+    if rows:
+        st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True, column_config={
+            'Score': st.column_config.ProgressColumn(min_value=0, max_value=100, format='%.0f'),
+            'Revenue (TTM)': st.column_config.NumberColumn(format='compact'),
+            'Net margin': st.column_config.NumberColumn(format='%.1f%%'),
+            'Revenue growth': st.column_config.NumberColumn(format='%+.1f%%'),
+            'Liabilities / assets': st.column_config.NumberColumn(format='%.0f%%')})

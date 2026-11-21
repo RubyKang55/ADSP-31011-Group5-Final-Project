@@ -3,12 +3,14 @@ import streamlit as st
 
 import charts
 import data
+import theme as T
 
 LINEAGE = """
 digraph {
   rankdir=LR; bgcolor="transparent";
-  node [shape=box, style="rounded,filled", fillcolor="#ffffff", color="#c3c2b7", fontname="Helvetica", fontsize=11];
-  edge [color="#898781"];
+  node [shape=box, style="rounded,filled", fillcolor="#ffffff", color="#a9cdee", fontcolor="#003864",
+        fontname="Helvetica", fontsize=11];
+  edge [color="#005ea2"];
   sec  [label="SEC FSDS + EDGAR\\n+ live 10-K/10-Q/8-K feed"];
   bronze [label="Bronze\\n(Ruby)"];
   silver [label="Silver +\\nSilver Enriched\\n(Gain)"];
@@ -22,9 +24,11 @@ digraph {
 
 
 def render():
-    st.markdown('<div class="kicker">Methodology</div>', unsafe_allow_html=True)
-    st.title('How the health score works')
-    st.graphviz_chart(LINEAGE, use_container_width=True)
+    st.markdown(T.hero('Methodology', 'How the health score works',
+                       'From SEC filings to a peer-relative score: the pipeline, the five pillars, the data rules and '
+                       'the limits.'), unsafe_allow_html=True)
+    with st.container(border=True):
+        st.graphviz_chart(LINEAGE, use_container_width=True)
     st.markdown("""
 **The question:** which public companies are getting financially stronger or weaker over time, compared with peers in
 the same industry?
