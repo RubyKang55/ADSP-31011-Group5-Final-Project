@@ -34,10 +34,13 @@ silver/edgar/live/filing    silver/edgar/live/fact
         |  Spark batch live-recent-filing-daily, 4:50 AM Chicago, Tue-Sat (silver_recent_filing.py)
         v
 silver/edgar/recent_filing   ->  Misa's Gold layer / the dashboard
+        |  Spark batch live-recent-filing-enriched-daily, 5:20 AM Chicago, Tue-Sat (silver_recent_filing_enriched.py)
+        v
+silver_enriched/recent_filing_enriched   (industry, event category, attention flags; optional for Gold)
 ```
 
 All tables are Delta tables under `gs://sec-fin-lakehouse-g5-lake/lakehouse/`. Only one Spark batch fits the project's CPU
-quota, so nothing else should run between 4:00 and 5:00 AM Chicago.
+quota, so nothing else should run between 4:00 and 5:30 AM Chicago.
 
 ## 3. The polling step (summary)
 
@@ -89,8 +92,11 @@ Built by `code/silver_recent_filing.py` (rebuilt completely each run). Each comp
 
 | Source | Covers | Notes |
 |---|---|---|
-| Gain's Submissions Silver (`source = submissions`) | every filing up to the 2026-11-11 snapshot | has no description, so a plain label is used ("Annual report", "Quarterly report", "8-K (see filing for details)") |
-| Live `filing` (`source = live`) | filings since 2026-11-17 | 8-Ks have the SEC item label as description |
+| Gain's Submissions Silver (`source = submissions`) | every filing up to 2026-11-10 (snapshot fetched 2026-11-11) | no description in the table, so 8-Ks get the SEC item label from the raw JSON (see section 7) and other forms a plain label ("Annual report", "Quarterly report") |
+| Live `filing` (`source = live`) | filings since 2026-11-16 | 8-Ks have the SEC item label as description |
+
+**Gap:** filings of 2026-11-11, 12 and 13 are in neither source (the SEC feed holds only the latest 200 filings), found when the
+sample rows were read on 2026-11-21. `code/backfill_gap.py` fills it from the SEC's daily indexes (see section 7).
 
 A filing in both sources is kept once, as the live row. Forms other than 10-K, 10-Q, 8-K and their amendments (for example
 insider forms 3, 4 and 5) are left out. The SEC link is the filing's index page, built the same way for both sources.
@@ -104,10 +110,12 @@ insider forms 3, 4 and 5) are left out. The SEC link is the filing's index page,
 | `description`, `description_source` | the text and where it came from (`sec_items` or `form_label`) |
 | `filing_link` | the filing's page on sec.gov |
 | `source`, `recent_rank`, `_built_at` | live or submissions; 1 = newest; build time |
+| `company_last_filing_date`, `is_active` | date of the company's newest filing in the table; true when it is within 548 days (18 months) of the build date. Inactive companies keep filings from years ago (for example 2013 or 2016), so the dashboard can filter on `is_active` or show the date (added 2026-11-21) |
 
 **Checks:** one row per (cik, accession number); at most 3 rows per company with ranks 1..k and dates not increasing with
 rank; only allowed forms, well-formed accession numbers, no blank link, description or date; every company with a live filing
-shows one at least as new; every company with financial data has a name.
+shows one at least as new; every company with financial data has a name; no row is newer than its company's last filing date
+and `is_active` is set (sixth check, added 2026-11-21).
 
 **Result of the first run (2026-11-20, before the ticker and name change):** 136,856 rows for 48,014 companies, all four checks
 passed. 316 rows were live (87 8-K, 3 8-K/A, 161 10-Q, 10 10-Q/A, 53 10-K, 2 10-K/A) and 90 had an SEC item description.
@@ -134,8 +142,12 @@ and it does not touch any financial numbers: `sic` and `industry` (the SEC's ind
 `submissions_extra/.../company`, available for every company), `event_category` (Annual report, Quarterly report, or for an
 8-K one of Financial problem, Earnings results, Leadership change, Deals and agreements, Financing and securities, Governance,
 Other disclosure, Exhibits only, Details not available; the first group that matches the 8-K's item numbers, in that order)
-and `needs_attention` (true for Financial problem: items 1.03, 1.05, 2.04, 2.06, 3.01, 4.02). The grouping is my own simple
-choice, not an SEC standard, and can be changed in Gold. Four checks (same rows as `recent_filing`, category on every row,
+`needs_attention` (true for Financial problem: items 1.03, 1.05, 3.01, 4.02; it says the company reported such an event in that
+filing, not how things stand now) and `attention_recent` (needs_attention and filed within the last 90 days; the dashboard should
+use this one, because most flagged filings are years old; added 2026-11-21). The grouping is my own simple choice, not an
+SEC standard, and can be changed in Gold. Items 2.04 and 2.06 were flagged at first and removed on 2026-11-21: sample rows showed
+they also appear on ordinary acquisitions and refinancing, which made the flag noisy (2.04 now counts as Financing and
+securities, 2.06 as Other disclosure). The numbers in the result below are from before that change. Five checks (same rows as `recent_filing`, `attention_recent` never true without `needs_attention`, category on every row,
 flag agrees with category, 10-K and 10-Q rows have the right category).
 
 **Result (Dataproc 2026-11-20, batch `1dc76e04…`):** all four checks passed, 136,856 rows. 7,047 rows have `needs_attention`
@@ -144,16 +156,55 @@ Rows per category: Quarterly report 31,892; Other disclosure 23,004; Details not
 numbers); Annual report 21,918; Deals and agreements 9,520; Leadership change 7,054; Financial problem 7,047; Earnings results
 5,412; Governance 5,399; Exhibits only 2,505; Financing and securities 1,050. 5,606 rows (2,363 companies) have no industry,
 because the SEC lists no industry for them. The biggest industry among all 48,014 companies is Asset-Backed Securities (11,590),
-which are not companies with financial data, so industry comparisons should use `has_financial_data = true`. Not scheduled yet.
+which are not companies with financial data, so industry comparisons should use `has_financial_data = true`.
+
+**Result with `attention_recent` (Dataproc 2026-11-21, batch `865e3c03…`):** all five checks passed, 136,891 rows. 235 rows
+(210 companies) are flagged and were filed within the last 90 days, against 6,493 flagged rows over all time. Because
+`attention_recent` counts back from the build date, the table is rebuilt every morning: Cloud Scheduler job
+`live-recent-filing-enriched-daily` (`20 5 * * 2-6`, America/Chicago, 5:20 AM, after the 4:50 AM job; same Dataproc batch request
+as the other jobs, created by copying `live-recent-filing-daily` and changing only the script name; first scheduled run
+2026-11-24). Off switch: `gcloud scheduler jobs pause live-recent-filing-enriched-daily --location=us-central1`.
+
+**Result after the backfill and the new columns (2026-11-21, batches `ac072d78…` Bronze, `1def385a…` Silver, `6930d851…`
+recent filings, `4b9fbea1…` enriched):** all checks passed at every step. Live Bronze and Silver have 2,372 filing rows (52,857
+fact rows, unchanged because backfilled filings carry no numbers). `recent_filing` has 136,891 rows for 48,019 companies, all
+six checks passed, and live 8-K rows went from 87 to 1,085. 7,804 companies are active (newest filing within 18 months), and only
+6,438 of the 15,307 companies with financial data are active, so filtering on `is_active` shows fewer than half of them. Two
+companies (3 rows) filed on 11-12 or 11-13 and have no name, because they are in neither the JSON snapshot nor the tickers file.
+The enriched table has 136,891 rows, all four checks passed. `needs_attention` now covers 6,493 rows (39 of them live), down from
+7,047 with the wider flag, so the narrower flag is still frequent (Financial problem is 4.7% of rows). What drives it by item
+has not been counted yet; the dashboard should show the flag only for recent filing dates, which is what `attention_recent` is
+for (added afterwards, tested on made-up data; the count from Dataproc follows).
+
+## 5c. Sample-row check (2026-11-21)
+
+`code/probe_sample_rows.py` (read-only, batch `02914b5e…`) printed real rows from all four tables. They looked right: live
+filing (516 rows, 157 ready = 157 filings in `fact`), readable names and descriptions, funds without an industry as expected.
+It also found three things: the 11-11 to 11-13 gap above; the noisy attention flag (fixed); and that "recent" can be very old for
+inactive companies (the `is_active` column). Smaller notes: 61% of company names are all upper case (older SEC names), 4,446
+descriptions are longer than 250 characters, the live `filing` rows from before the 8-K change have no company name (the name
+fallback in `recent_filing` still names every company), and one 10-K (CIK 0001126956) is `gave_up`.
 
 ## 6. How to run
 
 ```bash
 bash submit_batch.sh silver_live.py              # live Silver (also scheduled: live-silver-daily)
 bash submit_batch.sh silver_recent_filing.py     # recent filings table (add --check-only to recheck without writing)
+bash submit_batch.sh silver_recent_filing_enriched.py   # industry / category / attention columns (also scheduled: live-recent-filing-enriched-daily)
 ```
 
-Run them one after another, never together and never between 4:00 and 5:00 AM Chicago. The scheduled jobs run the copy of
+One-off gap backfill (Cloud Shell, in `~/poller`, on a weekend or at night, never while the poller runs; first a dry run):
+
+```bash
+export SEC_CONTACT_EMAIL=<your email>
+python3 backfill_gap.py --bucket sec-fin-lakehouse-g5-lake            # dry run: counts and sample rows, writes nothing
+python3 backfill_gap.py --bucket sec-fin-lakehouse-g5-lake --apply    # appends the rows to the live manifest
+```
+
+Then run `bronze_live.py`, `silver_live.py`, `silver_recent_filing.py` and `silver_recent_filing_enriched.py` once by hand, one
+after another (the scheduled jobs would do it from the next Tuesday).
+
+Run them one after another, never together and never between 4:00 and 5:30 AM Chicago. The scheduled jobs run the copy of
 each script that is in the bucket, so rerun the command after editing a script.
 
 ## 7. Limits and open points
@@ -172,12 +223,21 @@ each script that is in the bucket, so rerun the command after editing a script.
   five checks with the same 136,856 rows: **0 rows without a company name** (was 90,067) and 83,044 rows with an SEC item
   description (was 90). 22,053 `items` values were not in the "5.02,9.01" format; mostly not 8-Ks, but I have not looked at
   what they are. Unchecked: whether my item labels match the SEC's text on the live rows.
+- **The 11-11 to 11-13 gap is filled by `backfill_gap.py`** (daily SEC index; 10-K/10-Q are listed only, with no zip and no
+  numbers, and `cf_status = seeded`; 8-Ks get the item label from the filing page; company name left empty so the name comes
+  from the raw JSON; the period, SIC and acceptance time are empty). Because the period is empty, `superseded_by` in live
+  `filing` could in theory link two gap rows of one company; `recent_filing` does not use it. Status: tested on made-up data;
+  Run on 2026-11-21 (a dry run first, then `--apply`): the SEC's index for 11-11 does not exist (Veterans Day), 11-12 had 1,063
+  and 11-13 had 810 wanted filings; 1,856 rows were added (994 10-K/10-Q listed, 862 8-Ks, every one with an item line, no
+  page missing) and the manifest went from 516 to 2,372 rows. The first dry run got an HTTP 403 for the 11-11 file, which the
+  SEC sends for a missing file; the script now checks the SEC feed after such a 403 and skips the day only if the feed answers.
 - **The description is a label, not a summary.** A short Claude summary on demand (for example through the MCP tools) was
   discussed as a later option; see `notes_8k_feed_and_news_research.md`. Outside news is not part of the data.
 - **Freshness:** a filing reaches Silver the morning after it arrives (daily batches).
 - **`recent_filing` is scheduled** as Cloud Scheduler job `live-recent-filing-daily` (`50 4 * * 2-6`, America/Chicago, after the
   4:30 AM live Silver job; same Dataproc batch request as the other two jobs). A scheduler-started test run on 2026-11-20
-  (batch `f59f511a…`) passed all five checks. It is the fourth scheduler job (the free tier may cover only three, not
+  (batch `f59f511a…`) passed all five checks. It is the fourth scheduler job and `live-recent-filing-enriched-daily` is the
+  fifth (the free tier may cover only three; extra jobs cost about $0.10 a month each, from memory, not
   verified). Off switch: `gcloud scheduler jobs pause live-recent-filing-daily --location=us-central1`.
 - **About 1% of poller runs stop on an SEC rate limit (HTTP 429)** and the next run recovers; no filings were lost in the
   checks so far.

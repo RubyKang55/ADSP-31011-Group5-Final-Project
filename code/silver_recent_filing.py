@@ -16,7 +16,8 @@ Output (rebuilt completely on each run): gs://<bucket>/lakehouse/silver/edgar/re
   cik, accession_number, form, filing_date, report_date, acceptance_datetime_raw, company_name, ticker,
   has_financial_data (the company is in Gain's company history, i.e. it has FSDS financial statements), description,
   description_source (sec_items / form_label), filing_link, source (live / submissions), recent_rank (1 = newest),
-  _built_at
+  company_last_filing_date (date of the company's newest filing in this table), is_active (that date is within
+  --active-days, default 548 = 18 months, of the build date; inactive companies keep filings from years ago), _built_at
 Company name: newest live name, else the name in the raw submissions JSON (table submissions_extra/.../company, built by
 silver_submissions_extra.py), else Gain's current name, else the title in the SEC's company_tickers.json.
 History 8-Ks: when submissions_extra/.../filing_items exists, the description is built from the SEC item numbers
@@ -30,6 +31,8 @@ Checks (the job exits 1 if any fails):
   2. at most N rows per company, ranks 1..k without gaps, dates not increasing with rank
   3. forms only from the allowed list, accession numbers well formed, filing_link and description never blank, filing_date set
   4. every company that has a live filing shows a filing at least as new as its newest live filing
+  5. every company with financial data has a name
+  6. no row is newer than its company_last_filing_date and is_active is set on every row
 
 Run (after the live Silver job, never at the same time as another Spark batch):  bash submit_batch.sh silver_recent_filing.py
 Recheck without writing:  bash submit_batch.sh silver_recent_filing.py --check-only
@@ -40,6 +43,9 @@ name. With the ticker, name-fallback and has_financial_data change (five checks)
 companies with financial data have a name, 5,741 companies have a ticker, 32,320 companies (none with financial data) still have
 no name. Scheduled daily by Cloud Scheduler job live-recent-filing-daily (4:50 AM Chicago, Tuesday to Saturday); a
 scheduler-started run on 2026-11-20 passed all five checks.
+2026-11-21: added company_last_filing_date, is_active (--active-days) and the sixth check. Run on Dataproc after the gap backfill
+(batch 6930d851): 136,891 rows, 48,019 companies, all six checks passed, 7,804 active companies. Older note: tested on made-up data, not yet
+rebuilt on Dataproc. The history ends with filings of 2026-11-10 and live starts 2026-11-16: backfill_gap.py fills 11-11 to 11-13.
 """
 import argparse
 import json
@@ -111,6 +117,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bucket", default="local")
     ap.add_argument("--per-company", type=int, default=3)
+    ap.add_argument("--active-days", type=int, default=548, help="a company is active if its newest filing is this recent (18 months)")
     ap.add_argument("--check-only", action="store_true")
     ap.add_argument("--root", default=None)       # local testing only
     ap.add_argument("--format", default="delta")  # local testing only (parquet)
@@ -218,11 +225,15 @@ def main():
 
     wr = Window.partitionBy("cik").orderBy(F.col("filing_date").desc(), F.col("acceptance_datetime_raw").desc_nulls_last(),
                                            F.col("accession_number").desc())
+    # Inactive companies keep their last filings forever (some are from 2005 or 2013). Say how old the newest one is, so the
+    # dashboard can hide them or label them: company_last_filing_date and is_active (newest filing within --active-days).
     recent = (both.withColumn("recent_rank", F.row_number().over(wr)).where(F.col("recent_rank") <= n)
+              .withColumn("company_last_filing_date", F.max("filing_date").over(Window.partitionBy("cik")))
+              .withColumn("is_active", F.col("company_last_filing_date") >= F.date_sub(F.current_date(), a.active_days))
               .withColumn("_built_at", F.current_timestamp())
               .select("cik", "accession_number", "form", "filing_date", "report_date", "acceptance_datetime_raw",
                       "company_name", "ticker", "has_financial_data", "description", "description_source", "filing_link",
-                      "source", "recent_rank", "_built_at")
+                      "source", "recent_rank", "company_last_filing_date", "is_active", "_built_at")
               .cache())
     rows = recent.count()
 
@@ -249,7 +260,9 @@ def main():
     ok4 = stale == 0
     unnamed_fin = recent.where(F.col("has_financial_data") & F.col("company_name").isNull()).count()
     ok5 = unnamed_fin == 0
-    failed = not (ok1 and ok2 and ok3 and ok4 and ok5)
+    last_wrong = recent.where((F.col("filing_date") > F.col("company_last_filing_date")) | F.col("is_active").isNull()).count()
+    ok6 = last_wrong == 0
+    failed = not (ok1 and ok2 and ok3 and ok4 and ok5 and ok6)
     ok = lambda b: "OK" if b else "FAIL"
     print("CHECK unique: rows=%d duplicates=%d -> %s" % (rows, dup, ok(ok1)))
     print("CHECK ranks: companies_over_%d=%d rank_gaps_or_date_order=%d companies_without_rank_1=%d -> %s"
@@ -257,6 +270,10 @@ def main():
     print("CHECK fields: bad_form=%d bad_accession=%d blank_link_description_or_date=%d -> %s" % (bad_form, bad_acc, blank, ok(ok3)))
     print("CHECK live_is_newest: companies_where_a_live_filing_is_missing_or_newer=%d -> %s" % (stale, ok(ok4)))
     print("CHECK financial_companies_named: companies_with_financial_data_but_no_name=%d -> %s" % (unnamed_fin, ok(ok5)))
+    print("CHECK activity_columns: rows_newer_than_company_last_filing_date_or_without_is_active=%d -> %s" % (last_wrong, ok(ok6)))
+    act = recent.where("is_active")
+    print("active companies (newest filing within %d days):" % a.active_days, act.select("cik").distinct().count(),
+          "| of those with financial data:", act.where("has_financial_data").select("cik").distinct().count(), "(informational)")
     print("companies:", recent.select("cik").distinct().count(), "(informational)")
     fin = recent.where("has_financial_data")
     print("companies with financial data:", fin.select("cik").distinct().count(),

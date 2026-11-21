@@ -6,17 +6,21 @@ numbers. It only adds three things to each row of silver/edgar/recent_filing so 
                   covers every company in the table, including those without FSDS data)
   event_category  one plain label per filing: "Annual report", "Quarterly report" for 10-K / 10-Q (and amendments); for an 8-K
                   the first matching group of its item numbers, in this order:
-                    Financial problem      1.03 bankruptcy, 1.05 cybersecurity incident, 2.04 obligation accelerated,
-                                           2.06 impairment, 3.01 delisting notice, 4.02 earlier financials not reliable
+                    Financial problem      1.03 bankruptcy, 1.05 cybersecurity incident, 3.01 delisting notice,
+                                           4.02 earlier financials not reliable
                     Earnings results       2.02
                     Leadership change      5.02
                     Deals and agreements   1.01, 1.02, 2.01
-                    Financing and securities 2.03, 3.02, 3.03
+                    Financing and securities 2.03, 2.04, 3.02, 3.03
                     Governance             4.01, 5.01, 5.03, 5.04, 5.05, 5.06, 5.07, 5.08
                     Other disclosure       7.01, 8.01, 6.xx and anything else
                     Exhibits only          9.01 alone
                     Details not available  8-K without usable item numbers (old filings, or none listed)
   needs_attention true for the "Financial problem" group, so the dashboard can flag it next to a company's health score
+  (it is a flag on the filing, not a verdict on the company; show it only for recent filing dates)
+  attention_recent true when needs_attention is true AND the filing was filed within --recent-days (default 90) of the build
+                  date; the dashboard should use this one (most flagged filings are years old)
+Also carries every column of recent_filing, including company_last_filing_date and is_active.
 The item numbers are read from the description text ("8-K: Item 5.02: ..."), which both live and history rows have. When a
 description was cut ("+3 more items") only the shown items are used. The grouping is my own simple choice, not an SEC standard;
 Misa can change it in Gold.
@@ -30,13 +34,16 @@ Checks (the job exits 1 if any fails):
   2. event_category set on every row and only from the allowed list; needs_attention set on every row
   3. needs_attention is true exactly when event_category is "Financial problem"
   4. every 10-K / 10-Q row has the category Annual report / Quarterly report
+  5. attention_recent is set on every row and is never true when needs_attention is false
 Informational: rows and companies without an industry, rows per category, rows needing attention.
 
 Run (after recent_filing, never with another Spark batch):  bash submit_batch.sh silver_recent_filing_enriched.py
 Local test only: --root <folder> --format parquet
 
 Status: run on Dataproc 2026-11-20, all four checks passed (136,856 rows, 7,047 flagged, 5,606 rows without an industry).
-Not scheduled yet.
+Rerun 2026-11-21 with the narrower flag (batch 4b9fbea1): 136,891 rows, all four checks passed, 6,493 flagged (39 live).
+Rerun with attention_recent (batch 865e3c03): 136,891 rows, all five checks passed, 235 rows (210 companies) flagged within 90 days.
+Scheduled 2026-11-21 as Cloud Scheduler job live-recent-filing-enriched-daily (5:20 AM Chicago, Tuesday to Saturday).
 """
 import argparse
 import re
@@ -46,9 +53,11 @@ from pyspark.sql import SparkSession, functions as F
 from pyspark.sql.types import StructType, StructField, StringType, BooleanType
 
 SCOPE = "20261111"
-PROBLEM = {"1.03", "1.05", "2.04", "2.06", "3.01", "4.02"}
+# 2.04 (obligation accelerated) and 2.06 (impairment) are not flagged: they also appear on ordinary acquisitions and
+# refinancing (checked on sample rows 2026-11-21), so flagging them made the flag too noisy.
+PROBLEM = {"1.03", "1.05", "3.01", "4.02"}
 GROUPS = [("Financial problem", PROBLEM), ("Earnings results", {"2.02"}), ("Leadership change", {"5.02"}),
-          ("Deals and agreements", {"1.01", "1.02", "2.01"}), ("Financing and securities", {"2.03", "3.02", "3.03"}),
+          ("Deals and agreements", {"1.01", "1.02", "2.01"}), ("Financing and securities", {"2.03", "2.04", "3.02", "3.03"}),
           ("Governance", {"4.01", "5.01", "5.03", "5.04", "5.05", "5.06", "5.07", "5.08"}),
           ("Other disclosure", {"7.01", "8.01"})]
 CATEGORIES = ["Annual report", "Quarterly report", "Financial problem", "Earnings results", "Leadership change",
@@ -77,6 +86,7 @@ def categorize(form, description):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bucket", default="local")
+    ap.add_argument("--recent-days", type=int, default=90, help="attention_recent: flagged filing no older than this many days")
     ap.add_argument("--root", default=None)       # local testing only
     ap.add_argument("--format", default="delta")  # local testing only (parquet)
     a = ap.parse_args()
@@ -97,6 +107,8 @@ def main():
     enriched = (rf.join(comp, "cik", "left")
                 .withColumn("_cat", cat_udf(F.col("form"), F.col("description")))
                 .withColumn("event_category", F.col("_cat.c")).withColumn("needs_attention", F.col("_cat.a")).drop("_cat")
+                .withColumn("attention_recent", F.col("needs_attention") &
+                            (F.col("filing_date") >= F.date_sub(F.current_date(), a.recent_days)))
                 .withColumn("_enriched_at", F.current_timestamp()).cache())
     rows = enriched.count()
     base = rf.count()
@@ -112,12 +124,18 @@ def main():
     wrong_fin = enriched.where(((F.col("form").isin("10-K", "10-K/A")) & (F.col("event_category") != "Annual report")) |
                                ((F.col("form").isin("10-Q", "10-Q/A")) & (F.col("event_category") != "Quarterly report"))).count()
     ok4 = wrong_fin == 0
-    failed = not (ok1 and ok2 and ok3 and ok4)
+    bad_recent = enriched.where(F.col("attention_recent").isNull() | (F.col("attention_recent") & ~F.col("needs_attention"))).count()
+    ok5 = bad_recent == 0
+    failed = not (ok1 and ok2 and ok3 and ok4 and ok5)
     ok = lambda b: "OK" if b else "FAIL"
     print("CHECK rows: recent_filing=%d enriched=%d duplicates=%d -> %s" % (base, rows, dup, ok(ok1)))
     print("CHECK categories: missing_or_unknown=%d -> %s" % (bad_cat, ok(ok2)))
     print("CHECK attention_flag: rows_where_flag_and_category_disagree=%d -> %s" % (mismatch, ok(ok3)))
     print("CHECK financial_forms: wrong_category_on_10K_10Q_rows=%d -> %s" % (wrong_fin, ok(ok4)))
+    print("CHECK attention_recent: rows_flagged_recent_but_not_flagged_or_missing=%d -> %s" % (bad_recent, ok(ok5)))
+    print("rows with attention_recent (flagged and filed within %d days):" % a.recent_days,
+          enriched.where("attention_recent").count(), "| companies:", enriched.where("attention_recent").select("cik").distinct().count(),
+          "(informational)")
     no_ind = enriched.where(F.col("industry").isNull())
     print("rows without an industry:", no_ind.count(), "of", rows, "| companies without an industry:",
           no_ind.select("cik").distinct().count(), "(informational)")
