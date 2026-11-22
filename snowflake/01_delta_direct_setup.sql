@@ -32,10 +32,14 @@ CREATE EXTERNAL VOLUME IF NOT EXISTS SEC_LAKE_VOL
 
 -- 3. Find Snowflake's service account and give it READ access on the bucket ---------------------------------------
 DESC EXTERNAL VOLUME SEC_LAKE_VOL;   -- copy STORAGE_GCP_SERVICE_ACCOUNT from the output
--- In Cloud Shell (project owner; read-only role; replace <SA> with the value above):
+-- In Cloud Shell (project owner; read-only roles; replace <SA> with the value above):
 --   gcloud storage buckets add-iam-policy-binding gs://sec-fin-lakehouse-g5-lake \
 --       --member="serviceAccount:<SA>" --role="roles/storage.objectViewer"
---   (objectViewer covers objects.get/list; add roles/storage.legacyBucketReader if buckets.get is refused)
+--   gcloud storage buckets add-iam-policy-binding gs://sec-fin-lakehouse-g5-lake \
+--       --member="serviceAccount:<SA>" --role="roles/storage.legacyBucketReader"
+--   (objectViewer = objects.get/list; legacyBucketReader adds buckets.get, which Snowflake also checks.)
+-- Group 5 account (2026-11-21): org JAVQZEO, account GF06439, region GCP_US_CENTRAL1,
+--   <SA> = kjw160000@gcpuscentral1-1dfa.iam.gserviceaccount.com. Steps 1, 2 and 4 are done there; the grant is Ruby's.
 SELECT SYSTEM$VERIFY_EXTERNAL_VOLUME('SEC_LAKE_VOL');   -- expect "success": true for read
 
 -- 4. Catalog integration for Delta files in object storage --------------------------------------------------------

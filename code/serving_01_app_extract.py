@@ -9,7 +9,15 @@ Reads:  gold/v1/dim_company, dim_industry
         silver/edgar/recent_filing   (Ruby's table, rebuilt every morning; only companies with financial data)
 Writes: gs://<bucket>/lakehouse/serving/app_v1/<name>/  one Parquet file each:
         companies, health, financials, benchmarks, recent_filings, metric_catalog, _manifest
-        (rebuilt completely on each run with --write, like Ruby's recent_filing; it is a cache, not a source of truth)
+        (rebuilt completely on each run with --write, like Ruby's recent_filing; it is a cache, not a source of truth).
+        Written to serving/_staging/app_v1 first and swapped in only after every table is written and re-read, so a
+        failed morning run leaves yesterday's extract in place.
+
+Daily: Ellena's workflow runs this every morning as the last step, after Ruby's bronze_live -> silver_live ->
+silver_recent_filing, so the dashboard's "Recent SEC filings" stay one day fresh. Gold and Platinum are NOT part of the
+daily run: they come from the historical FSDS snapshot and only change when Silver Enriched is republished.
+companies also carries Ruby's last_filing_date and is_active (when recent_filing has them); _manifest records when
+recent_filing was built, so the dashboard can show how fresh the filings are.
 
 Recent filings: each company's 3 newest 10-K / 10-Q / 8-K filings, with the same event categories and attention rule
 as Ruby's silver_recent_filing_enriched.py (copied, not changed): Financial problem = 8-K items 1.03, 1.05, 2.04,
@@ -18,9 +26,9 @@ as Ruby's silver_recent_filing_enriched.py (copied, not changed): Financial prob
 Checks: companies unique by cik; every health/financials cik is in companies; health rows = Platinum rows;
 recent filings at most 3 per company with ranks 1..k; every file non-empty.
 
-Run (after platinum_01 is published):
-  bash code/submit_batch.sh serving_01_app_extract.py            # checks only
-  bash code/submit_batch.sh serving_01_app_extract.py --write    # write the Parquet files
+Run (after platinum_01 is published; exit code 0 = passed, 1 = a check failed):
+  bash code/submit_batch.sh serving_01_app_extract.py --check-only   # checks only (also the default with no flag)
+  bash code/submit_batch.sh serving_01_app_extract.py --write        # write the Parquet files
 Then on a laptop:  gcloud storage cp -r gs://sec-fin-lakehouse-g5-lake/lakehouse/serving/app_v1 app/data/
 Local test only: --root <folder> --format parquet
 """
@@ -101,6 +109,7 @@ def build(spark, root, fmt):
     out = dict(companies=companies, health=health.select(*HEALTH_COLS), financials=fin.select(*FIN_COLS),
                benchmarks=bench, metric_catalog=catalog)
     rf_path = root + '/silver/edgar/recent_filing'
+    info = {}
     if path_exists(spark, rf_path):
         rf = spark.read.format(fmt).load(rf_path)
         rf = rf.where(F.col('has_financial_data')) if 'has_financial_data' in rf.columns else rf
@@ -110,9 +119,20 @@ def build(spark, root, fmt):
                                  .withColumn('needs_attention', F.col('event_category') == 'Financial problem')
                                  .select('cik', 'accession_number', 'form', 'filing_date', 'report_date', 'description',
                                          'filing_link', 'source', 'recent_rank', 'event_category', 'needs_attention'))
+        # Ruby's activity columns (added 2026-11-21): newest filing per company and an is_active flag. Optional, so
+        # older copies of recent_filing still work.
+        if {'company_last_filing_date', 'is_active'} <= set(rf.columns):
+            act = rf.groupBy('cik').agg(F.max('company_last_filing_date').alias('last_filing_date'),
+                                        F.max(F.col('is_active').cast('int')).cast('boolean').alias('is_active'))
+            out['companies'] = out['companies'].join(act, 'cik', 'left')
+        if '_built_at' in rf.columns:
+            info['recent_filing_built_at'] = rf.agg(F.max('_built_at')).first()[0]
     else:
         print('OPTIONAL INPUT recent_filing: MISSING (dashboard will hide the filings section)', flush=True)
-    return out
+    if 'last_filing_date' not in out['companies'].columns:
+        out['companies'] = (out['companies'].withColumn('last_filing_date', F.lit(None).cast('date'))
+                            .withColumn('is_active', F.lit(None).cast('boolean')))
+    return out, info
 
 
 def checks(out, health_rows):
@@ -135,38 +155,81 @@ def checks(out, health_rows):
     return [r[0] for r in res if not r[1]]
 
 
+def _fs(spark, uri):
+    jvm = spark._jvm
+    path = jvm.org.apache.hadoop.fs.Path(uri)
+    return path.getFileSystem(spark._jsc.hadoopConfiguration()), path
+
+
+def publish(spark, out, info, dest):
+    """Write every table to a staging folder, verify it, then swap each table into dest.
+
+    The daily workflow (Ellena's) runs this every morning; a failure while writing leaves the previous extract in
+    place, because nothing under dest is touched until the whole new extract is written and re-read correctly."""
+    staging = dest.rsplit('/', 1)[0] + '/_staging/' + VERSION
+    fs, sp = _fs(spark, staging)
+    if fs.exists(sp):
+        fs.delete(sp, True)
+    manifest = []
+    for name, df in out.items():
+        df.coalesce(1).write.mode('errorifexists').parquet('%s/%s' % (staging, name))
+        rows = spark.read.parquet('%s/%s' % (staging, name)).count()
+        manifest.append((name, rows))
+        print('STAGED %s rows=%d' % (name, rows), flush=True)
+    m = (spark.createDataFrame(manifest, 'table string, rows long')
+         .withColumn('built_at', F.current_timestamp()).withColumn('version', F.lit(VERSION))
+         .withColumn('recent_filing_built_at', F.lit(info.get('recent_filing_built_at')).cast('timestamp')))
+    m.coalesce(1).write.mode('errorifexists').parquet(staging + '/_manifest')
+    for name in [n for n, _ in manifest] + ['_manifest']:
+        fs_t, target = _fs(spark, '%s/%s' % (dest, name))
+        if fs_t.exists(target):
+            fs_t.delete(target, True)
+        fs_s, src = _fs(spark, '%s/%s' % (staging, name))
+        fs_t.mkdirs(target.getParent())
+        if not fs_s.rename(src, target):
+            raise RuntimeError('could not move %s into place' % name)
+    fs.delete(sp, True)
+    for name, rows in manifest:
+        print('WROTE %s/%s rows=%d' % (dest, name, rows), flush=True)
+    return manifest
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--bucket', default='local')
-    ap.add_argument('--write', action='store_true')
+    ap.add_argument('--write', action='store_true', help='write the extract (daily workflow uses this)')
+    ap.add_argument('--check-only', action='store_true',
+                    help='run every check and write nothing (same flag name as the other daily jobs)')
     ap.add_argument('--root', default=None)
     ap.add_argument('--format', default='delta')
     a = ap.parse_args()
     if not re.fullmatch(r'[a-z0-9][a-z0-9._-]*', a.bucket):
         ap.error('invalid bucket')
+    if a.write and a.check_only:
+        ap.error('use either --write or --check-only')
     spark = SparkSession.builder.appName('serving_01_app_extract').getOrCreate()
     spark.conf.set('spark.sql.session.timeZone', 'UTC')
     root = a.root or 'gs://%s/lakehouse' % a.bucket
     dest = '%s/serving/%s' % (root, VERSION)
-    out = build(spark, root, a.format)
+    print('SERVING STEP 1 - APP EXTRACT', flush=True)
+    print('MODE:', 'WRITE (staged, then swapped in)' if a.write else 'CHECK ONLY / NO WRITES', flush=True)
+    out, info = build(spark, root, a.format)
     health_rows = spark.read.format(a.format).load(root + '/platinum/v1/company_quarter_health').count()
     failed = checks(out, health_rows)
+    if info.get('recent_filing_built_at'):
+        print('INFO recent_filing built at', info['recent_filing_built_at'], flush=True)
     if failed:
         print('RESULT: FAIL', failed, flush=True)
+        spark.stop()
         sys.exit(1)
     if not a.write:
-        print('RESULT: ALL CHECKS PASSED (NO WRITES; add --write)', flush=True)
-        return
-    manifest = []
-    for name, df in out.items():
-        rows = df.count()
-        df.coalesce(1).write.mode('overwrite').parquet('%s/%s' % (dest, name))
-        manifest.append((name, rows))
-        print('WROTE %s/%s rows=%d' % (dest, name, rows), flush=True)
-    (spark.createDataFrame(manifest, 'table string, rows long').withColumn('built_at', F.current_timestamp())
-     .withColumn('version', F.lit(VERSION)).coalesce(1).write.mode('overwrite').parquet(dest + '/_manifest'))
+        print('RESULT: ALL CHECKS PASSED (CHECK ONLY; NO WRITES)', flush=True)
+        spark.stop()
+        sys.exit(0)
+    publish(spark, out, info, dest)
     print('RESULT: ALL CHECKS PASSED; APP EXTRACT WRITTEN TO', dest, flush=True)
     spark.stop()
+    sys.exit(0)
 
 
 if __name__ == '__main__':

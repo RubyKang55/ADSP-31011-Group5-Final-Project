@@ -43,7 +43,10 @@ with st.sidebar:
                 'SEC EDGAR data</div>', unsafe_allow_html=True)
     st.write('')
     m = data.manifest()
-    built = '' if m.empty or 'built_at' not in m else 'Data extract built %s.<br>' % str(m['built_at'].max())[:16]
+    built = '' if m.empty or 'built_at' not in m else 'Data extract built %s UTC.<br>' % str(m['built_at'].max())[:16]
+    if not m.empty and 'recent_filing_built_at' in m and m['recent_filing_built_at'].notna().any():
+        built += 'SEC filings feed as of %s UTC (refreshed each weekday morning).<br>' % str(
+            m['recent_filing_built_at'].max())[:16]
     st.markdown('<div class="side-note">%sGroup 5 · ADSP 31011 Cloud Native Data Engineering, UChicago.<br><br>'
                 'Pipeline: SEC FSDS + EDGAR → Bronze → Silver → Gold → Platinum (PySpark on Dataproc, Delta Lake on '
                 'Cloud Storage).<br><br>Student project, not affiliated with the U.S. Securities and Exchange '
