@@ -1,5 +1,6 @@
 -- Marts: analyst-facing views over the zero-copy Iceberg tables (SEC_HEALTH.LAKE). Views, so nothing is copied.
--- STATUS: WRITTEN, NOT YET RUN (run after 01_delta_direct_setup.sql). Column names match gold_01 / platinum_01.
+-- STATUS: RUN 2026-11-22 (after 01). All four views created; checks: MART_FINANCIAL_FACT 2,368,173 rows = Gold fact
+-- rows (no row lost or duplicated by the joins), MART_COMPANY 17,176 rows = one per company.
 USE WAREHOUSE SEC_HEALTH_WH;
 USE SCHEMA SEC_HEALTH.MARTS;
 
