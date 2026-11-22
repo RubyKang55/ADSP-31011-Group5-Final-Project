@@ -44,10 +44,17 @@ def render():
     name = c['display_name'] or 'CIK ' + cik
     sic = '%s · %s' % (c['sic_code'], str(c['sic_description'] or '').title())
     ticker = c['ticker'] if isinstance(c['ticker'], str) and c['ticker'] else None
+    # Ruby's activity flag (recent_filing.is_active): is the company still filing with the SEC?
+    active = c.get('is_active')
+    last_filed = c.get('last_filing_date')
+    activity = None
+    if not (active is None or pd.isna(active)):
+        activity = ('Active SEC filer' if bool(active) else 'No recent SEC filings') + (
+            ' · last filed %s' % pd.to_datetime(last_filed).date() if not T.is_missing(last_filed) else '')
     if scored.empty:
         st.markdown(T.hero('Company profile', name, 'This company has financial data but no health score yet. A score '
                            'needs at least 3 of the 5 pillars, which takes 4 consecutive publishable quarters.',
-                           chips=[ticker, 'SIC ' + sic, 'CIK ' + cik]), unsafe_allow_html=True)
+                           chips=[ticker, 'SIC ' + sic, 'CIK ' + cik, activity]), unsafe_allow_html=True)
         _financial_trends(fin)
         return
     last = scored.iloc[-1]
@@ -60,7 +67,8 @@ def render():
             last['peer_count'], escape(str(last['peer_group_name'])), LEVEL_NAME[last['peer_level']],
             last['fiscal_label'], pe),
         chips=[ticker and 'Ticker ' + ticker, 'SIC ' + sic, 'CIK ' + cik,
-               '%d quarters of data' % c['quarters_with_data'] if not T.is_missing(c.get('quarters_with_data')) else None]),
+               '%d quarters of data' % c['quarters_with_data'] if not T.is_missing(c.get('quarters_with_data')) else None,
+               activity]),
         unsafe_allow_html=True)
 
     # ---- hero score + KPI tiles

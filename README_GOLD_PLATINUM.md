@@ -8,10 +8,10 @@ bucket, PySpark on Dataproc Serverless through `code/submit_batch.sh`, a read-on
 behind an explicit flag plus a scope confirmation, never overwriting a published path, and hard checks that stop the
 job before anything is written.
 
-> **Status (2026-11-21):** Gold v1, Platinum v1 and the dashboard extract are **published on Dataproc with every
-> check passing** (results in section 5a). The dashboard runs on the real extract. 16 unit tests pass locally.
-> **Not done:** Snowflake (needs an account on GCP us-central1 and a bucket read grant) and the manual pilot
-> hand-check against sec.gov.
+> **Status (2026-11-22):** Gold v1, Platinum v1 and the dashboard extract are **published on Dataproc with every
+> check passing** (results in section 5a). The dashboard extract is the last step of Ellena's daily workflow
+> (section 9), so the dashboard's SEC filings stay one day fresh. Snowflake is partly set up and waits for a bucket
+> read grant (section 6). **Not done:** the rest of Snowflake and the manual pilot hand-check against sec.gov.
 
 ## 1. What this part answers
 
@@ -189,9 +189,12 @@ the result here.
 | `02_marts.sql` | views `MART_COMPANY`, `MART_COMPANY_QUARTER_HEALTH`, `MART_FINANCIAL_FACT` (with provenance and sec.gov links), `MART_INDUSTRY_BENCHMARK`, plus row checks |
 | `03_semantic_view.sql` | semantic view `SEC_HEALTH_SV` with one definition per metric, synonyms and comments, for Cortex Analyst and Claude over MCP |
 
-**Not run yet.** Needs a Snowflake account on GCP us-central1 and a one-time read grant on the bucket for Snowflake's
-service account (step 3 in file 01, done by the project owner). Syntax follows the Snowflake docs but is untested;
-any change made while running will be recorded here.
+**Status (2026-11-22): partly set up.** Account org `JAVQZEO`, account `GF06439`, region `GCP_US_CENTRAL1` (same as the
+bucket, so no transfer cost). Created and working: warehouse `SEC_HEALTH_WH` (XSMALL, auto-suspend 60 s), database
+`SEC_HEALTH` with schemas `LAKE` and `MARTS`, external volume `SEC_LAKE_VOL` (read only, `ALLOW_WRITES = FALSE`) and
+catalog integration `SEC_DELTA_CATALOG`. **Waiting on:** the project owner (Ruby) granting Snowflake's service account
+`kjw160000@gcpuscentral1-1dfa.iam.gserviceaccount.com` read-only access to the bucket (two commands in file 01, step
+3). After that: the Iceberg tables, the count checks, `02_marts.sql` and `03_semantic_view.sql`.
 
 ## 7. Dashboard (`app/`)
 
@@ -227,21 +230,32 @@ fact is caught, TTM and margins, that a withheld value breaks TTM, year-over-yea
 direction and bands. Needs Java 17, Python 3.11 and `pyspark==3.5.3` (Dataproc 2.3 runtime);
 `python -m pytest tests/test_gold_platinum.py -q`. Pipeline-level workflow testing is Ellena's part.
 
-## 9. Handoff to Ellena (orchestration is her part; nothing here is scheduled)
+## 9. How this part fits the daily workflow (orchestration is Ellena's part)
 
-| Order | Job | Reads | Writes | Pass line | Notes |
+Ellena's Cloud Workflow `sec-daily-refresh-test` (2026-11-21/22; replaces Ruby's four fixed-time morning jobs with one
+4:00 AM schedule, agreed by Ruby on 2026-11-22) runs one job after another, each only if the previous one passed:
+
+```text
+bronze_live.py -> silver_live.py -> silver_recent_filing.py -> silver_recent_filing_enriched.py -> serving_01_app_extract.py
+   (Ruby)            (Ruby)              (Ruby)                        (Ruby)                          (Misa, last step)
+```
+
+| Job | In the daily workflow? | Real run | Test run (workflow `check_only`) | Pass line | Notes |
 |---|---|---|---|---|---|
-| 1 | `gold_01_build_star_schema.py --publish --confirm-scope=gold_v1` | Silver Enriched v1, metric map, Ruby's `submissions_extra` + `recent_filing` | `gold/v1/*` | `RESULT: ALL CHECKS PASSED; GOLD v1 PUBLISHED` | refuses to overwrite; a new Silver version needs a new Gold version (`GOLD_VERSION`) |
-| 2 | `platinum_01_financial_health.py --publish --confirm-scope=platinum_v1` | `gold/v1/*` | `platinum/v1/*` | `RESULT: ALL CHECKS PASSED; PLATINUM v1 PUBLISHED` | same |
-| 3 | `serving_01_app_extract.py --write` | Gold, Platinum, Ruby's `recent_filing` | `serving/app_v1/*` | `RESULT: ALL CHECKS PASSED; APP EXTRACT WRITTEN` | overwrites (cache); can follow Ruby's 4:50 AM recent-filing job if the feed should stay fresh |
+| `gold_01_build_star_schema.py` | **No** | `--publish --confirm-scope=gold_v1` (by hand) | no flag = read-only preflight | `RESULT: ALL CHECKS PASSED; GOLD v1 PUBLISHED` | built from the historical FSDS snapshot; rerun only when Silver Enriched is republished, as a new version (`GOLD_VERSION`) |
+| `platinum_01_financial_health.py` | **No** | `--publish --confirm-scope=platinum_v1` (by hand) | no flag | `RESULT: ALL CHECKS PASSED; PLATINUM v1 PUBLISHED` | same; live filings stay out of the score (group decision 2026-11-20) |
+| `serving_01_app_extract.py` | **Yes, last step** | `--write` | no flag or `--check-only` | `RESULT: ALL CHECKS PASSED; APP EXTRACT WRITTEN` | refreshes the dashboard's Recent SEC filings and Ruby's `is_active` / last-filing date every morning; staged then swapped in, so a failed run keeps yesterday's extract |
 
-Gold and Platinum are built from the historical FSDS snapshot (the group agreed live data stays out of the score), so
-they only need a rerun when Silver Enriched is republished. Exit code is non-zero on any failed check.
+All three exit 0 when every check passed and 1 otherwise, so a Dataproc batch FAILED state means a check failed. Only
+one Spark batch fits the CPU quota: start nothing by hand during the morning run (4:00 AM Chicago, Tue–Sat, about
+an hour), and wait 1–2 minutes after another batch ends (the workflow pauses 90 s and retries for the same reason).
+The extract reads the copy of the script in `gs://…/code/`, so after editing `serving_01_app_extract.py` re-upload it
+with `submit_batch` (a check-only run is enough) before the next morning.
 
 ## 10. Open items
 
 - Hand-check at least 20 pilot companies against sec.gov (list printed by `platinum_01`, see 5a).
-- Snowflake account (GCP us-central1) and the bucket read grant; run `snowflake/01–03` and record results.
+- Snowflake: bucket read grant for Snowflake's service account (Ruby), then the rest of `snowflake/01–03` (see 6).
 - Claude over MCP on top of `SEC_HEALTH_SV`: owners Misa and Ellena (Ruby's README); decide who sets up the server.
 - Dashboard layout feedback from the group (Ruby's question: company-first or industry-first main page).
 - Check the SIC major-group names against the official list.
