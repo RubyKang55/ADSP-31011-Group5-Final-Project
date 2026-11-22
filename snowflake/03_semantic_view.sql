@@ -1,5 +1,5 @@
 -- Semantic view over the marts: ONE definition per metric, used by Cortex Analyst and by Claude over the
--- Snowflake-managed MCP server (the MCP server setup itself is still to be agreed between Misa and Ellena).
+-- Snowflake-managed MCP server (created in 04_mcp_server.sql).
 -- STATUS: RUN 2026-11-22 in account JAVQZEO/GF06439 (GCP_US_CENTRAL1): "Semantic view SEC_HEALTH_SV successfully
 -- created", and the smoke test below returned the same numbers as the dashboard (Chemicals and Allied Products,
 -- CY2025 Q4: 316 scored, 38 improving, 47 declining).
