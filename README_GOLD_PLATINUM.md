@@ -10,8 +10,9 @@ job before anything is written.
 
 > **Status (2026-11-22):** Gold v1, Platinum v1 and the dashboard extract are **published on Dataproc with every
 > check passing** (results in section 5a). The dashboard extract is the last step of Ellena's daily workflow
-> (section 9), so the dashboard's SEC filings stay one day fresh. Snowflake is partly set up and waits for a bucket
-> read grant (section 6). **Not done:** the rest of Snowflake and the manual pilot hand-check against sec.gov.
+> (section 9), so the dashboard's SEC filings stay one day fresh. **Snowflake is set up** (section 6): 12 zero-copy
+> tables whose counts equal Dataproc, 4 marts and the semantic view. **Not done:** Claude over MCP on the semantic
+> view (with Ellena) and the manual pilot hand-check against sec.gov.
 
 ## 1. What this part answers
 
@@ -189,12 +190,27 @@ the result here.
 | `02_marts.sql` | views `MART_COMPANY`, `MART_COMPANY_QUARTER_HEALTH`, `MART_FINANCIAL_FACT` (with provenance and sec.gov links), `MART_INDUSTRY_BENCHMARK`, plus row checks |
 | `03_semantic_view.sql` | semantic view `SEC_HEALTH_SV` with one definition per metric, synonyms and comments, for Cortex Analyst and Claude over MCP |
 
-**Status (2026-11-22): partly set up.** Account org `JAVQZEO`, account `GF06439`, region `GCP_US_CENTRAL1` (same as the
-bucket, so no transfer cost). Created and working: warehouse `SEC_HEALTH_WH` (XSMALL, auto-suspend 60 s), database
-`SEC_HEALTH` with schemas `LAKE` and `MARTS`, external volume `SEC_LAKE_VOL` (read only, `ALLOW_WRITES = FALSE`) and
-catalog integration `SEC_DELTA_CATALOG`. **Waiting on:** the project owner (Ruby) granting Snowflake's service account
-`kjw160000@gcpuscentral1-1dfa.iam.gserviceaccount.com` read-only access to the bucket (two commands in file 01, step
-3). After that: the Iceberg tables, the count checks, `02_marts.sql` and `03_semantic_view.sql`.
+**Status (2026-11-22): done.** Account org `JAVQZEO`, account `GF06439`, region `GCP_US_CENTRAL1` (same as the bucket,
+so no transfer cost). Ruby granted Snowflake's service account (`kjw160000@gcpuscentral1-1dfa.iam.gserviceaccount.com`)
+read-only access (`objectViewer`, `legacyBucketReader`); `SYSTEM$VERIFY_EXTERNAL_VOLUME` returned success.
+
+| Object | Result |
+|---|---|
+| `SEC_HEALTH_WH` | XSMALL warehouse, auto-suspend 60 s |
+| `SEC_LAKE_VOL`, `SEC_DELTA_CATALOG` | read-only external volume on the bucket, Delta catalog integration |
+| `SEC_HEALTH.LAKE` | 12 Iceberg tables read in place from the Delta files (zero copy) |
+| `SEC_HEALTH.MARTS` | `MART_COMPANY`, `MART_COMPANY_QUARTER_HEALTH`, `MART_FINANCIAL_FACT`, `MART_INDUSTRY_BENCHMARK` |
+| `SEC_HEALTH.MARTS.SEC_HEALTH_SV` | semantic view: 2 tables, 1 relationship, 5 facts, 11 dimensions, 7 metrics, with synonyms and comments |
+
+**Proving the numbers (Snowflake vs Dataproc):** Gold fact 2,368,173 rows / 2,064,441 publishable; dim_company 28,350
+versions / 17,176 current; dim_filing 440,233; dim_industry 442; Platinum financials 370,821; health 370,778; peer_rank
+1,757,061; industry_benchmark 66,189; metric_catalog 35: **all equal** to the Dataproc POST-WRITE ROWS. Per-metric
+totals of the Gold fact equal the Platinum financials columns (revenue, net income, operating cash flow, total assets,
+total liabilities). The marts keep every row (`MART_FINANCIAL_FACT` = 2,368,173; `MART_COMPANY` = 17,176). The semantic
+view's smoke test (CY2025 Q4 by industry group) gives Chemicals and Allied Products 316 scored, 38 improving, 47
+declining: the same numbers the dashboard shows from the separate Dataproc extract.
+
+Next (shared with Ellena): connect Claude over the Snowflake-managed MCP server to `SEC_HEALTH_SV`.
 
 ## 7. Dashboard (`app/`)
 
@@ -255,7 +271,7 @@ with `submit_batch` (a check-only run is enough) before the next morning.
 ## 10. Open items
 
 - Hand-check at least 20 pilot companies against sec.gov (list printed by `platinum_01`, see 5a).
-- Snowflake: bucket read grant for Snowflake's service account (Ruby), then the rest of `snowflake/01–03` (see 6).
+- Claude over MCP on `SEC_HEALTH_SV` (Snowflake-managed MCP server); decide the split with Ellena.
 - Claude over MCP on top of `SEC_HEALTH_SV`: owners Misa and Ellena (Ruby's README); decide who sets up the server.
 - Dashboard layout feedback from the group (Ruby's question: company-first or industry-first main page).
 - Check the SIC major-group names against the official list.
