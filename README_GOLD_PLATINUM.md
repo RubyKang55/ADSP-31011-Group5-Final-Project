@@ -11,8 +11,10 @@ job before anything is written.
 > **Status (2026-11-22):** Gold v1, Platinum v1 and the dashboard extract are **published on Dataproc with every
 > check passing** (results in section 5a). The dashboard extract is the last step of Ellena's daily workflow
 > (section 9), so the dashboard's SEC filings stay one day fresh. **Snowflake is set up** (section 6): 12 zero-copy
-> tables whose counts equal Dataproc, 4 marts and the semantic view. **Not done:** Claude over MCP on the semantic
-> view (with Ellena) and the manual pilot hand-check against sec.gov.
+> tables whose counts equal Dataproc, 4 marts and the semantic view. **Pilot hand-check against sec.gov:** 25 of 25
+> companies, 75 of 75 values match (section 5a). **Claude over MCP:** Cortex Analyst answers questions on the
+> semantic view, and the MCP server `SEC_HEALTH_MCP` plus a read-only role exist (section 6b). **Not done:** the
+> last step of connecting a Claude client (it needs a personal access token that each person creates for themselves).
 
 ## 1. What this part answers
 
@@ -173,11 +175,21 @@ should. Latest quarter per company: Steady 1,545, Improving 516, Declining 602, 
 no score yet). The newest quarters fill in slowly: CY2025 Q4 has 2,071 scored companies, CY2026 Q1 174, Q2 73, Q3 4,
 so the dashboard opens on the newest quarter with full coverage.
 
-**Pilot hand-check list** (printed by Platinum, SIC 7372, largest 25 by assets): Microsoft, Salesforce, Block,
-VMware, Adobe, ServiceNow, SS&C, Gen Digital, Shopify, Mobileye, Twilio and others, each with the source accession.
-Example: Adobe FY2025 Q4 (period ending 2025-11-30) revenue $6.194B, net income $1.856B, total assets $29.496B,
-accession `0000796343-26-000156`. **To do:** compare at least 20 of these with the filings on sec.gov and record
-the result here.
+**Pilot hand-check against sec.gov (2026-11-22): 25 of 25 companies, 75 of 75 values match exactly.** Pilot = the 25
+largest software companies (SIC 7372) scored in the last year (Microsoft, Oracle, Salesforce, Block, Adobe, ServiceNow,
+SS&C, Gen Digital, Shopify, Mobileye, Twilio, Snowflake, Palantir, SailPoint, Unity, ZoomInfo, PTC, Datadog,
+Cloudflare, Tyler, Dynatrace, CCC, MongoDB, Bentley, ACI Worldwide). For each, our revenue, net income and total
+assets for its latest fiscal Q1–Q3 quarter (from the dashboard extract) were compared with the SEC's official XBRL
+data for that company (`data.sec.gov/api/xbrl/companyfacts`): a quarter-length value (80–100 days) or a balance at the
+period end, reported in the company's 10-Q. Every value matched to the dollar, each from the 10-Q filed for that
+quarter (accessions and sec.gov links in `docs/pilot_handcheck_2026-11-22.csv`). Example: Microsoft FY2026 Q3 revenue
+$82.886B, net income $31.778B, total assets $694.228B (10-Q `0001193125-26-191507`).
+Notes: (1) FSDS rounds period ends to the month end, while companies with 52/53-week years end quarters on a weekday,
+so the comparison allows ±7 days (Adobe 2025-08-29, Gen Digital 2026-01-02, Mobileye 2025-09-27); the values are
+identical. (2) This checks the reported quarterly inputs; Q4 values derived from year-to-date figures and the ratios
+built from them were not part of this check. (3) `latest_source_accession` in Platinum is the newest filing that
+reported any of the quarter's metrics, which can be a later 10-K repeating the figure (e.g. PTC); the values are the
+same as in the original 10-Q.
 
 **Dashboard extract** (`serving/app_v1/`, about 72 MB of Parquet): 13,970 companies, 370,778 health rows,
 370,821 financial rows, 66,189 benchmark rows, 41,901 recent filings (has_financial_data companies only).
@@ -210,7 +222,26 @@ total liabilities). The marts keep every row (`MART_FINANCIAL_FACT` = 2,368,173;
 view's smoke test (CY2025 Q4 by industry group) gives Chemicals and Allied Products 316 scored, 38 improving, 47
 declining: the same numbers the dashboard shows from the separate Dataproc extract.
 
-Next (shared with Ellena): connect Claude over the Snowflake-managed MCP server to `SEC_HEALTH_SV`.
+## 6b. Claude over MCP (`snowflake/04_mcp_server.sql`; shared item, Misa and Ellena)
+
+**Status (2026-11-22): server built and tested; the Claude client is not connected yet.**
+
+| Step | Result |
+|---|---|
+| Cortex Analyst on `SEC_HEALTH_SV` (Snowsight playground) | "Which industry groups had the most companies improving in CY2025 Q4?" became SQL on the semantic view and returned Chemicals and Allied Products 38, Business Services 33, Electronic and Other Electrical Equipment 27, the same as the smoke test and the dashboard |
+| Read-only role `SEC_HEALTH_ANALYST` | usage on `SEC_HEALTH_WH`, `SEC_HEALTH`, `SEC_HEALTH.MARTS`; select on the marts and the semantic view; `SNOWFLAKE.CORTEX_USER`. No access to `LAKE`, no write rights. Querying the semantic view as this role returned 316 scored / 38 improving / 47 declining (Chemicals, CY2025 Q4) |
+| MCP server `SEC_HEALTH.MARTS.SEC_HEALTH_MCP` | created; one tool, `sec-financial-health` (type `CORTEX_ANALYST_MESSAGE` on `SEC_HEALTH_SV`). There is on purpose no free-form SQL tool, so Claude can only ask questions the semantic view defines |
+
+**Connecting Claude (each person does this for themselves; never commit a token):**
+
+1. In Snowsight: profile > Settings > Authentication > Programmatic access tokens > Generate, restricted to role
+   `SEC_HEALTH_ANALYST`. Snowflake may require a network policy for the user before it issues the token.
+2. Endpoint: `https://JAVQZEO-GF06439.snowflakecomputing.com/api/v2/databases/SEC_HEALTH/schemas/MARTS/mcp-servers/SEC_HEALTH_MCP`
+3. Claude Code: `claude mcp add --transport http sec-health <endpoint> --header "Authorization: Bearer <token>"`.
+   Claude Desktop / claude.ai custom connectors use OAuth instead, which needs a Snowflake OAuth security
+   integration (an account admin creates it; not done).
+4. Test question: "Which industry groups had the most companies improving in CY2025 Q4?" (expect Chemicals and
+   Allied Products, 38).
 
 ## 7. Dashboard (`app/`)
 
@@ -270,9 +301,8 @@ with `submit_batch` (a check-only run is enough) before the next morning.
 
 ## 10. Open items
 
-- Hand-check at least 20 pilot companies against sec.gov (list printed by `platinum_01`, see 5a).
-- Claude over MCP on `SEC_HEALTH_SV` (Snowflake-managed MCP server); decide the split with Ellena.
-- Claude over MCP on top of `SEC_HEALTH_SV`: owners Misa and Ellena (Ruby's README); decide who sets up the server.
+- Claude over MCP: the server and read-only role are done (section 6b). Still open: connect a Claude client with a
+  personal access token (or set up OAuth for Claude Desktop), and agree with Ellena who demos it.
 - Dashboard layout feedback from the group (Ruby's question: company-first or industry-first main page).
 - Check the SIC major-group names against the official list.
 - GitHub Actions (course requirement) is not built here; decide whether it sits with Ellena's workflow testing.
