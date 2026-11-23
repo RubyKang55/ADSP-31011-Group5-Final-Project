@@ -1,0 +1,276 @@
+# Cloud Workflows: daily refresh chain (LIVE since 2026-11-22) - Ellena Ko, Group 5
+# Cloud Workflows: the DAILY refresh chain, run as one ordered pipeline instead of separate fixed clock times.
+#
+# Today (Ruby's Cloud Scheduler jobs, America/Chicago, Tue-Sat, from the repo on 2026-11-21):
+#   04:00 live-bronze-daily                  -> bronze_live.py
+#   04:30 live-silver-daily                  -> silver_live.py
+#   04:50 live-recent-filing-daily           -> silver_recent_filing.py
+#   05:20 live-recent-filing-enriched-daily  -> silver_recent_filing_enriched.py  (--check-only added by Ruby 2026-11-22)
+#   serving_01_app_extract.py (Misa)         -> run by hand
+# Each is a fixed clock time: a step starts even if the one before is late or failed, and a slow step can
+# collide with the next one (one Spark job at a time; this already failed once on 2026-11-19).
+#
+# This workflow (one scheduler job, e.g. 04:00):
+#   bronze_live -> silver_live -> silver_recent_filing -> silver_recent_filing_enriched -> serving_01_app_extract
+#   Each step starts only after the previous one SUCCEEDED (its checks passed). One Spark job at a time.
+#   Any failure stops the chain and writes a FAILED run record; success writes a SUCCEEDED record.
+#
+# The live poller (Cloud Run job live-poller, every 10 min) is NOT part of this: it uses no Spark and keeps running.
+#
+# Input (optional):
+#   {"skip": ["serving_01_app_extract.py"]}  - leave steps out (Platinum v1 is published since 2026-11-21, so normally none).
+#   {"check_only": true}                     - SAFE TEST: each script only re-runs its checks on the existing tables
+#                                              (--check-only, or serving_01 without --write). Nothing is written.
+
+main:
+  params: [input]
+  steps:
+    - init:
+        assign:
+          - project: ${sys.get_env("GOOGLE_CLOUD_PROJECT_ID")}
+          - region: "us-central1"
+          - bucket: "sec-fin-lakehouse-g5-lake"
+          - spark_sa: '${"sec-fin-spark@" + project + ".iam.gserviceaccount.com"}'
+          - run_id: '${text.replace_all(text.split(time.format(sys.now()), ".")[0], ":", "")}'
+          - skip: '${default(map.get(input, "skip"), [])}'
+          - check_only: '${default(map.get(input, "check_only"), false)}'
+          # "check": arguments for the safe test mode (only re-runs each script's checks, writes nothing).
+          # "check": null means the script has no check-only mode, so it is left out of a test run.
+          - chain:
+              - {"script": "bronze_live.py", "args": [], "check": ["--check-only"]}
+              - {"script": "silver_live.py", "args": [], "check": ["--check-only"]}
+              - {"script": "silver_recent_filing.py", "args": [], "check": ["--check-only"]}
+              - {"script": "silver_recent_filing_enriched.py", "args": [], "check": ["--check-only"]}
+              - {"script": "serving_01_app_extract.py", "args": ["--write"], "check": []}
+          - results: []
+
+    - run_chain:
+        try:
+          for:
+            value: step
+            in: ${chain}
+            steps:
+              - skipped:
+                  switch:
+                    - condition: ${step.script in skip}
+                      next: continue
+              - pick_args:
+                  assign:
+                    - step_args: ${step.args}
+              - test_mode:
+                  switch:
+                    - condition: ${check_only and step.check == null}
+                      next: continue
+                    - condition: ${check_only}
+                      assign:
+                        - step_args: ${step.check}
+              - wait_for_free_slot:
+                  call: wait_until_no_batch_running
+                  args:
+                    project: ${project}
+                    region: ${region}
+              - submit:
+                  call: run_spark_batch
+                  args:
+                    project: ${project}
+                    region: ${region}
+                    bucket: ${bucket}
+                    spark_sa: ${spark_sa}
+                    script: ${step.script}
+                    script_args: '${list.concat(step_args, "--bucket=" + bucket)}'
+                    batch_id: '${text.replace_all(text.split(step.script, ".")[0], "_", "-") + "-" + text.to_lower(text.replace_all(run_id, "-", ""))}'
+                  result: batch
+              - remember:
+                  assign:
+                    - entry:
+                        script: ${step.script}
+                        batch: ${batch.name}
+                        state: ${batch.state}
+                    - results: ${list.concat(results, entry)}
+              - cool_down:
+                  call: sys.sleep
+                  args:
+                    seconds: 90
+        except:
+          as: e
+          steps:
+            - record_failure:
+                call: write_run_record
+                args:
+                  bucket: ${bucket}
+                  run_id: ${run_id}
+                  record:
+                    run_id: ${run_id}
+                    result: "FAILED"
+                    finished_steps: ${results}
+                    error: '${json.encode_to_string(e)}'
+            - stop:
+                raise: ${e}
+
+    - record_success:
+        call: write_run_record
+        args:
+          bucket: ${bucket}
+          run_id: ${run_id}
+          record:
+            run_id: ${run_id}
+            result: "SUCCEEDED"
+            finished_steps: ${results}
+    - done:
+        return: ${results}
+
+# Run log: gs://BUCKET/orchestration/daily_runs/<run_id>.json, written for both success and failure.
+write_run_record:
+  params: [bucket, run_id, record]
+  steps:
+    - put:
+        call: http.post
+        args:
+          url: '${"https://storage.googleapis.com/upload/storage/v1/b/" + bucket + "/o?uploadType=media&name=orchestration%2Fdaily_runs%2F" + run_id + ".json"}'
+          auth:
+            type: OAuth2
+          headers:
+            Content-Type: application/json
+          body: ${record}
+
+# Wait while any Dataproc batch is PENDING or RUNNING (quota = one Spark job at a time). Every 5 min, up to 2 hours.
+# Uses the Dataproc REST API directly (the built-in Workflows connector has no Serverless "batches").
+wait_until_no_batch_running:
+  params: [project, region]
+  steps:
+    - setup:
+        assign:
+          - tries: 0
+    - check:
+        call: http.get
+        args:
+          url: '${"https://dataproc.googleapis.com/v1/projects/" + project + "/locations/" + region + "/batches"}'
+          query:
+            pageSize: 20
+          auth:
+            type: OAuth2
+        result: listing
+    - count_busy:
+        assign:
+          - busy: 0
+    - scan:
+        for:
+          value: b
+          in: '${default(map.get(listing.body, "batches"), [])}'
+          steps:
+            - is_busy:
+                switch:
+                  - condition: ${b.state == "PENDING" or b.state == "RUNNING" or b.state == "CANCELLING"}
+                    assign:
+                      - busy: ${busy + 1}
+    - free:
+        switch:
+          - condition: ${busy == 0}
+            return: "free"
+    - give_up:
+        switch:
+          - condition: ${tries >= 24}
+            raise: "Another Spark job has been running for over 2 hours; stopping instead of hitting the quota."
+    - sleep:
+        call: sys.sleep
+        args:
+          seconds: 300
+    - again:
+        assign:
+          - tries: ${tries + 1}
+        next: check
+
+# Same settings as code/submit_batch.sh, sent to the Dataproc REST API. Starts the batch, then checks every
+# 30 seconds until it ends (up to 2 hours). A script that exits 1 makes the batch FAILED -> this raises an error.
+run_spark_batch:
+  params: [project, region, bucket, spark_sa, script, script_args, batch_id]
+  steps:
+    - setup:
+        assign:
+          - batches_url: '${"https://dataproc.googleapis.com/v1/projects/" + project + "/locations/" + region + "/batches"}'
+          - polls: 0
+          - base_id: ${batch_id}
+          - attempt: 0
+    - create:
+        try:
+          call: http.post
+          args:
+            url: ${batches_url}
+            query:
+              batchId: ${batch_id}
+            auth:
+              type: OAuth2
+            body:
+              pysparkBatch:
+                mainPythonFileUri: '${"gs://" + bucket + "/code/" + script}'
+                args: ${script_args}
+                jarFileUris:
+                  - '${"gs://" + bucket + "/jars/delta-spark_2.12-3.2.1.jar"}'
+                  - '${"gs://" + bucket + "/jars/delta-storage-3.2.1.jar"}'
+              runtimeConfig:
+                version: "2.3"
+                properties:
+                  spark.sql.extensions: "io.delta.sql.DeltaSparkSessionExtension"
+                  spark.sql.catalog.spark_catalog: "org.apache.spark.sql.delta.catalog.DeltaCatalog"
+              environmentConfig:
+                executionConfig:
+                  serviceAccount: ${spark_sa}
+                  subnetworkUri: "default"
+        except:
+          as: e
+          steps:
+            - fail_create:
+                raise: '${"Could not start Spark job " + script + " (batch " + batch_id + "): " + json.encode_to_string(e)}'
+    - poll:
+        call: http.get
+        args:
+          url: '${batches_url + "/" + batch_id}'
+          auth:
+            type: OAuth2
+        result: resp
+    - finished:
+        switch:
+          - condition: ${resp.body.state == "SUCCEEDED"}
+            return: ${resp.body}
+          # Refused because the CPUs of the previous job were still shutting down: wait and retry (max 3 times)
+          - condition: '${resp.body.state == "FAILED" and attempt < 3 and len(text.find_all(default(map.get(resp.body, "stateMessage"), ""), "quota")) > 0}'
+            next: quota_retry
+          - condition: ${resp.body.state == "FAILED" or resp.body.state == "CANCELLED"}
+            raise: '${"Checks failed in " + script + ": batch " + batch_id + " ended " + resp.body.state + ". Log: bash code/get_batch_output.sh " + batch_id}'
+    - too_long:
+        switch:
+          - condition: ${polls >= 240}
+            raise: '${"Spark job " + script + " still running after 2 hours (batch " + batch_id + ")"}'
+    - wait:
+        call: sys.sleep
+        args:
+          seconds: 30
+    - again:
+        assign:
+          - polls: ${polls + 1}
+        next: poll
+    - quota_retry:
+        call: sys.sleep
+        args:
+          seconds: 120
+    - next_attempt:
+        assign:
+          - attempt: ${attempt + 1}
+          - batch_id: '${base_id + "-r" + string(attempt)}'
+          - polls: 0
+        next: create
+
+# =====================================================================================
+# IN PLAIN WORDS
+# =====================================================================================
+# Every morning one alarm starts this list. It runs five jobs IN ORDER:
+#   1. load the live filings into Bronze        (Ruby's bronze_live.py)
+#   2. rebuild the live Silver tables           (Ruby's silver_live.py)
+#   3. rebuild the recent filings table         (Ruby's silver_recent_filing.py)
+#   4. add industry and event labels            (Ruby's silver_recent_filing_enriched.py)
+#   5. refresh the small files the dashboard reads (Misa's serving_01_app_extract.py)
+# A job starts only when the one before it finished AND passed its checks.
+# Before each job it checks that no other Spark job is running (we can only run one at a time).
+# If anything fails, it stops and writes down what failed. If all pass, it writes down that too.
+# This replaces four separate alarms (4:00, 4:30, 4:50, 5:20) that don't know whether the one before worked,
+# and adds step 5, which is run by hand today.
