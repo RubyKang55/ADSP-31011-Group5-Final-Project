@@ -190,7 +190,7 @@ fallback in `recent_filing` still names every company), and one 10-K (CIK 000112
 ```bash
 bash submit_batch.sh silver_live.py              # live Silver (also scheduled: live-silver-daily)
 bash submit_batch.sh silver_recent_filing.py     # recent filings table (add --check-only to recheck without writing)
-bash submit_batch.sh silver_recent_filing_enriched.py   # industry / category / attention columns (also scheduled: live-recent-filing-enriched-daily)
+bash submit_batch.sh silver_recent_filing_enriched.py   # industry / category / attention columns (also scheduled: live-recent-filing-enriched-daily; add --check-only to recheck without writing)
 ```
 
 One-off gap backfill (Cloud Shell, in `~/poller`, on a weekend or at night, never while the poller runs; first a dry run):
