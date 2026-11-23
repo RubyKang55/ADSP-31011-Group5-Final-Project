@@ -38,6 +38,8 @@ Checks (the job exits 1 if any fails):
 Informational: rows and companies without an industry, rows per category, rows needing attention.
 
 Run (after recent_filing, never with another Spark batch):  bash submit_batch.sh silver_recent_filing_enriched.py
+Recheck without writing:  bash submit_batch.sh silver_recent_filing_enriched.py --check-only  (added 2026-11-21 so a workflow can
+test all five morning steps safely; it still reads the tables and runs the five checks)
 Local test only: --root <folder> --format parquet
 
 Status: run on Dataproc 2026-11-20, all four checks passed (136,856 rows, 7,047 flagged, 5,606 rows without an industry).
@@ -87,6 +89,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bucket", default="local")
     ap.add_argument("--recent-days", type=int, default=90, help="attention_recent: flagged filing no older than this many days")
+    ap.add_argument("--check-only", action="store_true", help="run the checks on the result, write nothing")
     ap.add_argument("--root", default=None)       # local testing only
     ap.add_argument("--format", default="delta")  # local testing only (parquet)
     a = ap.parse_args()
@@ -145,8 +148,11 @@ def main():
     enriched.where(F.col("industry").isNotNull()).groupBy("industry").agg(F.countDistinct("cik").alias("companies")) \
         .orderBy(F.desc("companies")).show(10, truncate=False)
 
-    enriched.write.format(fmt).mode("overwrite").option("overwriteSchema", "true" if fmt == "delta" else "false").save(out)
-    print("WROTE", out)
+    if not a.check_only:
+        enriched.write.format(fmt).mode("overwrite").option("overwriteSchema", "true" if fmt == "delta" else "false").save(out)
+        print("WROTE", out)
+    else:
+        print("check-only: nothing was written")
     print("RESULT:", "FAIL" if failed else "ALL CHECKS PASSED")
     spark.stop()
     sys.exit(1 if failed else 0)
