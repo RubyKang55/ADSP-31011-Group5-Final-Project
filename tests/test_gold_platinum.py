@@ -290,3 +290,78 @@ def test_platinum_catalog_has_every_ratio(spark, built):
     cat = plat.build_metric_catalog(spark, built['dm'])
     names = {r['name'] for r in cat.collect()}
     assert set(plat.RATIO_NAMES) <= names and 'health_score' in names and set(METRICS) <= names
+
+
+# ------------------------------------------------------------------------------------------------------ Serving
+import serving_01_app_extract as serving  # noqa: E402
+
+RF_SCHEMA = ('cik string, accession_number string, form string, filing_date date, report_date date, '
+             'description string, filing_link string, source string, recent_rank int, has_financial_data boolean, '
+             'company_last_filing_date date, is_active boolean, _built_at timestamp')
+
+
+def _serving_tables(spark, built, platinum, enriched=None, recent=None, company=None):
+    tables = {'/gold/v1/dim_company': built['dc'], '/gold/v1/dim_industry': built['di'],
+              '/platinum/v1/company_quarter_health': platinum['health'],
+              '/platinum/v1/company_quarter_financials': platinum['fin'],
+              '/platinum/v1/industry_benchmark': platinum['bench'],
+              '/platinum/v1/metric_catalog': plat.build_metric_catalog(spark, built['dm'])}
+    if enriched is not None:
+        tables['/silver_enriched/recent_filing_enriched'] = enriched
+    if recent is not None:
+        tables['/silver/edgar/recent_filing'] = recent
+    if company is not None:
+        tables['/silver/edgar/submissions_extra/20261111/company'] = company
+    return tables
+
+
+def _rf_rows(today):
+    old = today - dt.timedelta(days=200)
+    return [('0000000001', 'a-1', '8-K', today, today, '8-K: Item 1.05: Cybersecurity', 'l', 'live', 1, True, today, True,
+             TS(2026, 11, 27)),
+            ('0000000001', 'a-2', '8-K', old, old, '8-K: Item 4.02: Non-reliance', 'l', 'history', 2, True, today, True,
+             TS(2026, 11, 27)),
+            ('0000000002', 'b-1', '8-K', today, today, '8-K: Item 2.04: Acceleration', 'l', 'live', 1, True, today,
+             True, TS(2026, 11, 27)),
+            ('0000000003', 'c-1', '10-Q', old, old, '10-Q', 'l', 'history', 1, True, old, False, TS(2026, 11, 27))]
+
+
+def test_serving_uses_ruby_enriched_flags(spark, built, platinum):
+    today = dt.date.today()
+    rows = _rf_rows(today)
+    # Ruby's table decides the flags; give it a value the copied rules would NOT produce (a-1 not recent) to prove
+    # the extract passes her columns through instead of recomputing them.
+    cat = {'a-1': ('Financial problem', True, False), 'a-2': ('Financial problem', True, False),
+           'b-1': ('Financing and securities', False, False), 'c-1': ('Quarterly report', False, False)}
+    enriched = spark.createDataFrame([r + cat[r[1]] for r in rows], RF_SCHEMA + ', event_category string, '
+                                     'needs_attention boolean, attention_recent boolean')
+    company = spark.createDataFrame([('0000000001', 'Nasdaq', 'https://alpha.example', 'AUSTIN', 'TX'),
+                                     ('0000000002', '', None, None, None)],
+                                    'cik string, exchanges string, website string, business_city string, '
+                                    'business_state string')
+    out, info = serving.build(spark, 'mem', 'parquet',
+                              _serving_tables(spark, built, platinum, enriched=enriched, company=company))
+    assert serving.checks(out, platinum['health'].count()) == []
+    got = {r['accession_number']: (r['event_category'], r['needs_attention'], r['attention_recent'])
+           for r in out['recent_filings'].collect()}
+    assert got == cat
+    assert 'recent_filing_enriched' in info['filings_source']
+    comp = {r['cik']: r for r in out['companies'].collect()}
+    assert comp['0000000001']['exchanges'] == 'Nasdaq' and comp['0000000001']['business_city'] == 'AUSTIN'
+    assert comp['0000000002']['exchanges'] is None                  # blank text becomes empty, not ''
+    assert comp['0000000003']['website'] is None and comp['0000000001']['is_active'] is True
+
+
+def test_serving_fallback_follows_ruby_rules(spark, built, platinum):
+    today = dt.date.today()
+    recent = spark.createDataFrame(_rf_rows(today), RF_SCHEMA)
+    out, info = serving.build(spark, 'mem', 'parquet', _serving_tables(spark, built, platinum, recent=recent))
+    assert serving.checks(out, platinum['health'].count()) == []
+    got = {r['accession_number']: (r['event_category'], r['needs_attention'], r['attention_recent'])
+           for r in out['recent_filings'].collect()}
+    assert got['a-1'] == ('Financial problem', True, True)          # 1.05 filed today: recent
+    assert got['a-2'] == ('Financial problem', True, False)         # 4.02 filed 200 days ago: older than 90 days
+    assert got['b-1'] == ('Financing and securities', False, False)  # 2.04 is not a problem item (Ruby, 2026-11-21)
+    assert got['c-1'] == ('Quarterly report', False, False)
+    assert 'fallback' in info['filings_source']
+    assert set(serving.HEADER_COLS) <= set(out['companies'].columns)  # header columns exist even without the table

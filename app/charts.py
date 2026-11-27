@@ -260,6 +260,78 @@ def category_bars(counts, title):
     return T.finish(fig, height=max(220, 30 * len(d) + 80), legend=False)
 
 
+# Market events marked on the long industry trends (Ruby's request): label, start year, end year (decimal years).
+EVENTS = [('2009 · financial crisis', 2008.75, 2009.5), ('2020 · COVID-19', 2020.0, 2020.75),
+          ('2022 · inflation and rate hikes', 2022.0, 2023.0)]
+
+
+def trend_with_events(df, x, y, title, y_fmt='.0%', color=T.ACCENT, x_start=2008.5):
+    """Industry median over the full history (x = decimal year), with 2009, 2020 and 2022 shaded and labelled."""
+    d = df.dropna(subset=[y])
+    fig = go.Figure()
+    for label, x0, x1 in EVENTS:
+        fig.add_vrect(x0=x0, x1=x1, fillcolor='#eef0f2', line_width=0, layer='below')
+        fig.add_annotation(x=(x0 + x1) / 2, y=1, yref='paper', text=label.split(' · ')[0], showarrow=False,
+                           yanchor='bottom', font=dict(color=T.MUTED, size=10), hovertext=label)
+    fig.add_trace(go.Scatter(x=d[x], y=d[y], mode='lines', line=dict(color=color, width=2), name='Median',
+                             customdata=d['cal_label'],
+                             hovertemplate='%{customdata}<br><b>Median %{y:' + y_fmt + '}</b><extra></extra>'))
+    if (d[y] < 0).any() and (d[y] > 0).any():
+        fig.add_shape(type='line', xref='paper', x0=0, x1=1, yref='y', y0=0, y1=0, line=dict(color=T.AXIS, width=1),
+                      layer='below')
+    last = d[x].max() if len(d) else 2026
+    fig.update_xaxes(range=[x_start, last + 0.5], dtick=2, tickformat='d', showgrid=False)
+    fig.update_yaxes(tickformat=y_fmt)
+    fig.update_layout(title=title, hovermode='x', margin=dict(t=58))
+    return T.finish(fig, height=250, legend=False)
+
+
+def score_histogram(scores, title, highlight=None):
+    """How the industry's scores spread out: 5-point bins, colored by band (Weak / Moderate / Strong)."""
+    s = pd.Series(scores).dropna()
+    edges = np.arange(0, 105, 5)
+    counts, _ = np.histogram(s.clip(0, 99.999), bins=edges)
+    mids = edges[:-1] + 2.5
+    colors = [T.STATUS['critical'] if m < 35 else (T.STATUS['warning'] if m < 65 else T.STATUS['good']) for m in mids]
+    fig = go.Figure(go.Bar(x=mids, y=counts, width=4.3, marker=dict(color=colors, opacity=0.85),
+                           customdata=np.stack([edges[:-1], edges[1:]], axis=-1),
+                           hovertemplate='Score %{customdata[0]}–%{customdata[1]}: <b>%{y}</b> companies'
+                                         '<extra></extra>'))
+    med = s.median() if len(s) else None
+    if med is not None:
+        fig.add_vline(x=med, line=dict(color=T.NAVY, width=1.5, dash='dot'),
+                      annotation=dict(text='median %.0f' % med, font=dict(color=T.NAVY, size=11)),
+                      annotation_position='top')
+    if highlight is not None:
+        fig.add_vline(x=highlight, line=dict(color=T.BLUE, width=2.5))
+    fig.update_xaxes(range=[0, 100], dtick=10, ticks='outside')
+    fig.update_yaxes(title_text='Companies', dtick=None)
+    fig.update_layout(title=title, barcornerradius=2, margin=dict(t=58))
+    return T.finish(fig, height=280, legend=False)
+
+
+def improving_declining(df, label, title):
+    """Per industry: share of companies declining (left, red) and improving (right, blue) over the last year."""
+    d = df.iloc[::-1]
+    fig = go.Figure()
+    fig.add_trace(go.Bar(y=d[label], x=-d['share_declining'], orientation='h', name='Declining',
+                         marker=dict(color=T.DIVERGING[0]), width=0.62, customdata=d['share_declining'],
+                         hovertemplate='<b>%{y}</b><br>Declining: %{customdata:.0%}<extra></extra>'))
+    fig.add_trace(go.Bar(y=d[label], x=d['share_improving'], orientation='h', name='Improving',
+                         marker=dict(color=T.DIVERGING[2]), width=0.62,
+                         hovertemplate='<b>%{y}</b><br>Improving: %{x:.0%}<extra></extra>'))
+    lim = max(0.1, float(max(d['share_declining'].max(), d['share_improving'].max())) * 1.15) if len(d) else 0.5
+    fig.add_vline(x=0, line=dict(color=T.AXIS, width=1))
+    fig.update_xaxes(range=[-lim, lim], tickformat='.0%', tickvals=[-lim * 0.8, -lim * 0.4, 0, lim * 0.4, lim * 0.8],
+                     ticktext=['%.0f%%' % (100 * lim * 0.8), '%.0f%%' % (100 * lim * 0.4), '0',
+                               '%.0f%%' % (100 * lim * 0.4), '%.0f%%' % (100 * lim * 0.8)],
+                     showgrid=True, gridcolor=T.GRID)
+    fig.update_yaxes(ticks='', tickfont=dict(color=T.INK_2))
+    fig.update_layout(title=title, barmode='relative', barcornerradius=3,
+                      legend=dict(orientation='h', y=1.0, yanchor='bottom', x=0))
+    return T.finish(fig, height=max(300, 26 * len(d) + 100))
+
+
 def coverage_bars(df, x, y, title):
     fig = go.Figure(go.Bar(x=df[x], y=df[y], marker=dict(color=T.ACCENT), width=0.6,
                            hovertemplate='%{x}: <b>%{y:,}</b><extra></extra>'))

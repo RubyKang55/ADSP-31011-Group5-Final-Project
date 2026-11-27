@@ -6,7 +6,11 @@ not use these files.
 
 Reads:  gold/v1/dim_company, dim_industry
         platinum/v1/company_quarter_health, company_quarter_financials, industry_benchmark, metric_catalog
-        silver/edgar/recent_filing   (Ruby's table, rebuilt every morning; only companies with financial data)
+        silver_enriched/recent_filing_enriched   (Ruby's table, rebuilt every morning: event_category,
+                                                  needs_attention, attention_recent; used as is)
+        silver/edgar/recent_filing   (only if the enriched table is missing; then Ruby's rules are applied here)
+        silver/edgar/submissions_extra/20261111/company   (optional: exchange and the other company-header fields
+                                                           Ruby adds there, e.g. website, business city/state)
 Writes: gs://<bucket>/lakehouse/serving/app_v1/<name>/  one Parquet file each:
         companies, health, financials, benchmarks, recent_filings, metric_catalog, _manifest
         (rebuilt completely on each run with --write, like Ruby's recent_filing; it is a cache, not a source of truth).
@@ -19,12 +23,15 @@ daily run: they come from the historical FSDS snapshot and only change when Silv
 companies also carries Ruby's last_filing_date and is_active (when recent_filing has them); _manifest records when
 recent_filing was built, so the dashboard can show how fresh the filings are.
 
-Recent filings: each company's 3 newest 10-K / 10-Q / 8-K filings, with the same event categories and attention rule
-as Ruby's silver_recent_filing_enriched.py (copied, not changed): Financial problem = 8-K items 1.03, 1.05, 2.04,
-2.06, 3.01, 4.02. needs_attention is only shown by the dashboard for filings in the last 365 days.
+Recent filings: each company's 3 newest 10-K / 10-Q / 8-K filings. The event category and both flags come straight
+from Ruby's silver_recent_filing_enriched.py (changed 2026-11-27; before, this script re-derived them with an older
+copy of her rules and a 365-day window). The dashboard flags a filing only when attention_recent is true: a
+"Financial problem" 8-K (items 1.03, 1.05, 3.01, 4.02) filed within Ruby's window (90 days by default).
+If the enriched table is missing, the same rules (copied from Ruby's script, 2026-11-27) are applied here.
 
 Checks: companies unique by cik; every health/financials cik is in companies; health rows = Platinum rows;
-recent filings at most 3 per company with ranks 1..k; every file non-empty.
+recent filings at most 3 per company with ranks 1..k; needs_attention true exactly for "Financial problem";
+attention_recent never true without needs_attention; every file non-empty.
 
 Run (after platinum_01 is published; exit code 0 = passed, 1 = a check failed):
   bash code/submit_batch.sh serving_01_app_extract.py --check-only   # checks only (also the default with no flag)
@@ -39,9 +46,16 @@ import sys
 from pyspark.sql import SparkSession, Window, functions as F
 
 VERSION = 'app_v1'
-PROBLEM = ['1.03', '1.05', '2.04', '2.06', '3.01', '4.02']
+# Fallback only: copied from Ruby's silver_recent_filing_enriched.py on 2026-11-27 (her table is the source of truth).
+PROBLEM = ['1.03', '1.05', '3.01', '4.02']
+RECENT_DAYS = 90
+# Company-header fields taken from Ruby's company table when present (names agreed in the group email; any missing
+# column is simply empty on the company page).
+HEADER_COLS = ['exchanges', 'website', 'business_city', 'business_state', 'state_of_incorporation',
+               'fiscal_year_end', 'entity_type']
 GROUPS = [('Financial problem', PROBLEM), ('Earnings results', ['2.02']), ('Leadership change', ['5.02']),
-          ('Deals and agreements', ['1.01', '1.02', '2.01']), ('Financing and securities', ['2.03', '3.02', '3.03']),
+          ('Deals and agreements', ['1.01', '1.02', '2.01']),
+          ('Financing and securities', ['2.03', '2.04', '3.02', '3.03']),
           ('Governance', ['4.01', '5.01', '5.03', '5.04', '5.05', '5.06', '5.07', '5.08']),
           ('Other disclosure', ['7.01', '8.01'])]
 HEALTH_COLS = ['cik', 'cal_year', 'cal_quarter', 'cal_index', 'cal_label', 'fiscal_label', 'period_end_date',
@@ -82,8 +96,14 @@ def event_category(form, description):
             .otherwise(F.lit('Other disclosure')))
 
 
-def build(spark, root, fmt):
-    load = lambda p: spark.read.format(fmt).load(root + p)
+def build(spark, root, fmt, tables=None):
+    """tables: tests only, {relative path: DataFrame} used instead of reading files (no file system needed)."""
+    if tables is None:
+        load = lambda p: spark.read.format(fmt).load(root + p)  # noqa: E731
+        exists = lambda p: path_exists(spark, root + p)  # noqa: E731
+    else:
+        load = lambda p: tables[p]  # noqa: E731
+        exists = lambda p: p in tables  # noqa: E731
     dc, di = load('/gold/v1/dim_company'), load('/gold/v1/dim_industry')
     health = load('/platinum/v1/company_quarter_health')
     fin = load('/platinum/v1/company_quarter_financials')
@@ -106,19 +126,50 @@ def build(spark, root, fmt):
                                               F.max('period_end_date').alias('last_period_end'),
                                               F.count('*').alias('quarters_with_data')), 'cik', 'inner')
                  .join(latest, 'cik', 'left'))
+    info = {}
+    # Company header (Ruby's company table from the EDGAR submissions files): exchange today; website, business
+    # city/state etc. once Ruby adds them. Every field is optional, so the extract works with or without them.
+    hdr_path = '/silver/edgar/submissions_extra/20261111/company'
+    if exists(hdr_path):
+        hdr = load(hdr_path)
+        cols = [c for c in HEADER_COLS if c in hdr.columns]
+        if cols:
+            blank = lambda c: F.when(F.trim(F.col(c).cast('string')) == '', None).otherwise(F.trim(F.col(c).cast('string')))
+            companies = companies.join(hdr.select('cik', *[blank(c).alias(c) for c in cols]).dropDuplicates(['cik']),
+                                       'cik', 'left')
+        info['header_fields'] = ','.join(cols)
+    else:
+        print('OPTIONAL INPUT submissions_extra company: MISSING (no exchange / address on the company page)', flush=True)
+    for c in HEADER_COLS:
+        if c not in companies.columns:
+            companies = companies.withColumn(c, F.lit(None).cast('string'))
     out = dict(companies=companies, health=health.select(*HEALTH_COLS), financials=fin.select(*FIN_COLS),
                benchmarks=bench, metric_catalog=catalog)
-    rf_path = root + '/silver/edgar/recent_filing'
-    info = {}
-    if path_exists(spark, rf_path):
-        rf = spark.read.format(fmt).load(rf_path)
+    rf_path = '/silver/edgar/recent_filing'
+    enr_path = '/silver_enriched/recent_filing_enriched'
+    rf = None
+    if exists(enr_path):
+        rf = load(enr_path)
+        if 'attention_recent' not in rf.columns:   # an enriched table from before 2026-11-22
+            rf = rf.withColumn('attention_recent', F.col('needs_attention') &
+                               (F.col('filing_date') >= F.date_sub(F.current_date(), RECENT_DAYS)))
+        info['filings_source'] = 'silver_enriched/recent_filing_enriched (Ruby)'
+        if '_enriched_at' in rf.columns:
+            info['filings_enriched_at'] = rf.agg(F.max('_enriched_at')).first()[0]
+    elif exists(rf_path):
+        print('OPTIONAL INPUT recent_filing_enriched: MISSING (applying the copied rules to recent_filing)', flush=True)
+        rf = load(rf_path)
+        rf = (rf.withColumn('event_category', event_category(F.col('form'), 'description'))
+              .withColumn('needs_attention', F.col('event_category') == 'Financial problem')
+              .withColumn('attention_recent', F.col('needs_attention') &
+                          (F.col('filing_date') >= F.date_sub(F.current_date(), RECENT_DAYS))))
+        info['filings_source'] = 'silver/edgar/recent_filing + copied rules (fallback)'
+    if rf is not None:
         rf = rf.where(F.col('has_financial_data')) if 'has_financial_data' in rf.columns else rf
-        cat = event_category(F.col('form'), 'description')
         out['recent_filings'] = (rf.join(companies.select('cik'), 'cik', 'inner')
-                                 .withColumn('event_category', cat)
-                                 .withColumn('needs_attention', F.col('event_category') == 'Financial problem')
                                  .select('cik', 'accession_number', 'form', 'filing_date', 'report_date', 'description',
-                                         'filing_link', 'source', 'recent_rank', 'event_category', 'needs_attention'))
+                                         'filing_link', 'source', 'recent_rank', 'event_category', 'needs_attention',
+                                         'attention_recent'))
         # Ruby's activity columns (added 2026-11-21): newest filing per company and an is_active flag. Optional, so
         # older copies of recent_filing still work.
         if {'company_last_filing_date', 'is_active'} <= set(rf.columns):
@@ -148,6 +199,13 @@ def checks(out, health_rows):
         rf = out['recent_filings']
         g = rf.groupBy('cik').agg(F.count('*').alias('n'), F.max('recent_rank').alias('mx'))
         res.append(('recent_filings_max_3_ranked', g.where('n > 3 OR mx <> n').count() == 0, ''))
+        bad = rf.where(F.col('needs_attention').isNull() | F.col('attention_recent').isNull()
+                       | (F.col('needs_attention') != (F.col('event_category') == 'Financial problem'))
+                       | (F.col('attention_recent') & ~F.col('needs_attention'))).count()
+        res.append(('recent_filings_flags_consistent', bad == 0, 'bad_rows=%d' % bad))
+        print('INFO recent filings flagged attention_recent: %d rows, %d companies' % (
+            rf.where('attention_recent').count(), rf.where('attention_recent').select('cik').distinct().count()),
+            flush=True)
     for name, df in out.items():
         res.append((name + '_not_empty', df.limit(1).count() == 1, ''))
     for name, ok, detail in res:
@@ -178,7 +236,10 @@ def publish(spark, out, info, dest):
         print('STAGED %s rows=%d' % (name, rows), flush=True)
     m = (spark.createDataFrame(manifest, 'table string, rows long')
          .withColumn('built_at', F.current_timestamp()).withColumn('version', F.lit(VERSION))
-         .withColumn('recent_filing_built_at', F.lit(info.get('recent_filing_built_at')).cast('timestamp')))
+         .withColumn('recent_filing_built_at', F.lit(info.get('recent_filing_built_at')).cast('timestamp'))
+         .withColumn('filings_enriched_at', F.lit(info.get('filings_enriched_at')).cast('timestamp'))
+         .withColumn('filings_source', F.lit(info.get('filings_source')).cast('string'))
+         .withColumn('header_fields', F.lit(info.get('header_fields')).cast('string')))
     m.coalesce(1).write.mode('errorifexists').parquet(staging + '/_manifest')
     for name in [n for n, _ in manifest] + ['_manifest']:
         fs_t, target = _fs(spark, '%s/%s' % (dest, name))
@@ -216,8 +277,9 @@ def main():
     out, info = build(spark, root, a.format)
     health_rows = spark.read.format(a.format).load(root + '/platinum/v1/company_quarter_health').count()
     failed = checks(out, health_rows)
-    if info.get('recent_filing_built_at'):
-        print('INFO recent_filing built at', info['recent_filing_built_at'], flush=True)
+    for k in ('recent_filing_built_at', 'filings_enriched_at', 'filings_source', 'header_fields'):
+        if info.get(k):
+            print('INFO %s: %s' % (k, info[k]), flush=True)
     if failed:
         print('RESULT: FAIL', failed, flush=True)
         spark.stop()

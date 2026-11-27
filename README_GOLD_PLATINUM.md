@@ -15,6 +15,9 @@ job before anything is written.
 > companies, 75 of 75 values match (section 5a). **Claude over MCP:** Cortex Analyst answers questions on the
 > semantic view, and the MCP server `SEC_HEALTH_MCP` plus a read-only role exist (section 6b). **Not done:** the
 > last step of connecting a Claude client (it needs a personal access token that each person creates for themselves).
+> **Dashboard (2026-11-27):** industries first, as Ruby and Ellena proposed, with Ruby's watchlist, trust panel,
+> 2009/2020/2022-marked industry trends, company header and the question box (section 7); the extract now uses
+> Ruby's `attention_recent` flag as is (section 9).
 
 ## 1. What this part answers
 
@@ -249,21 +252,51 @@ A Streamlit draft that the team can refine (agreed 2026-11-20), styled after the
 Public Sans; chart colors checked with a colorblind-safety validator). It says on every page that it is a student
 project not affiliated with the SEC, and uses no SEC logo.
 
+**Industries first (2026-11-27).** Ruby and Ellena proposed (email, 2026-11-22) that the app open on industries,
+because the question is about companies compared with their industry peers. The flow is now industry ranking ->
+industry page -> company page, with Ruby's extras. The quarter, industry level and industry you pick are kept when you
+switch pages.
+
 | Page | What it shows |
 |---|---|
-| Industry overview | KPI strip, band split, biggest movers vs a year ago, strongest/weakest, pillar heatmap (top 20 by revenue), profitability-vs-growth quadrant, industry trend with quartile band, industry vs all companies, latest filings, full ranked table (select a row to open the company) |
-| Company profile | score, band, trend and main driver; 8 KPI tiles with year-over-year changes; score history; pillar meters vs a year ago; position among all peers; four ratios vs the peer median over time; TTM revenue, quarterly revenue, net income, cash flow, balance sheet; peer comparison table; closest peers by size; Ruby's recent SEC filings (attention flag only for the last 12 months) |
+| Industry overview (opens first) | quarter and industry-level pickers; market KPIs (companies scored, median score and its change since last quarter, share improving / declining, watchlist size); **trust panel** (companies scored, data-as-of date, filings feed date, **75 of 75 values checked against sec.gov** read from `docs/pilot_handcheck_*.csv`); **ranking of industries** (companies scored, median score, change since last quarter, share improving / declining / Strong / Weak; select a row to open the industry); improving-vs-declining chart for the 15 largest industries; watchlist preview; link to the question box |
+| Industry page | KPI strip, band split, biggest movers vs a year ago, strongest / weakest, pillar heatmap, **score distribution**, **this industry's watchlist**, profitability vs growth, **industry medians since 2009 for growth, margins, leverage and cash flow quality, with 2009, 2020 and 2022 shaded**, industry vs all companies, latest filings, ranked list of its companies (select a row to open the company) |
+| Company profile | **header from our data** (ticker and exchange, SIC industry, business city and state, website, fiscal year end; exchange today, the rest once Ruby adds them to her company table); **plain-English summary** written by rules from our tables (revenue change, margin change, falling or rising streak, percentile, main driver; every number is on the page); score with band, trend and **percentile within its industry**; 8 KPI tiles; score history; pillars; position among peers; four ratios vs the peer median; TTM trends; **the 8 reported metrics, one chart each**; peer table; closest peers; recent SEC filings with Ruby's `attention_recent` flag |
+| Watchlist | companies whose score fell in each of at least N consecutive quarters (default 3) up to the chosen quarter; recent serious 8-K first (Ruby's `attention_recent`); filter by industry; select a row to open the company |
 | Compare companies | up to 5 companies on one measure over time, plus a side-by-side table |
-| SEC filings feed | per industry and time window: what kinds of events were filed, filings needing attention, links to sec.gov |
-| Methodology | lineage, the score, data rules, definitions, coverage, limits |
+| SEC filings feed | per industry and time window: what kinds of events were filed, filings needing attention (`attention_recent`), links to sec.gov |
+| Ask a question | plain-English questions answered by Snowflake Cortex Analyst on `SEC_HEALTH_SV` (the same semantic view Claude uses over MCP), run as the read-only role `SEC_HEALTH_ANALYST`; shows the answer table and the SQL. Needs each person's own token in `.streamlit/secrets.toml` (git-ignored); without it the page shows the setup steps and example questions |
+| Methodology | lineage, the score, data rules, the checks you can verify (hand-check, automated checks, Snowflake), watchlist and flag rules, definitions, coverage, limits |
+
+Not built (stretch ideas from Ruby's email, left for later): a Claude-written summary (the rule-based one above uses the
+same facts; Claude would need an API key stored as a secret) and the optional AI-generated company profile with web
+search.
 
 Every chart has a "View data" table. It reads the Parquet extract with DuckDB, so it runs on a laptop.
+`tests/test_app_cortex.py` tests the question box with a fake Snowflake (no token needed).
 
 ```bash
 pip install -r app/requirements.txt
 python app/make_demo_data.py        # optional: FICTIONAL sample companies, for layout review only
 streamlit run app/streamlit_app.py
 ```
+
+### 7a. Hosted dashboard (Cloud Run)
+
+So the dashboard is not only on a laptop (the brief asks for "Deployment of reports and dashboards", Docker and gcloud
+scripting), it runs as Cloud Run service `sec-dashboard` in `us-central1`, the same service type as Ruby's poller.
+
+| Piece | What it does |
+|---|---|
+| `app/deploy/Dockerfile` | Python 3.11 image with the app, the hand-check CSV and the theme; runs as a non-root user; Streamlit on Cloud Run's port |
+| `app/fetch_data.py` | runs at container start: downloads the newest extract from `gs://…/lakehouse/serving/app_v1` (rewritten by Ellena's 4 AM workflow) into a temp folder and swaps it in; on any error it keeps the copy baked into the image, so the app always starts |
+| `code/deploy_dashboard.ps1` / `.sh` | stages the app plus a copy of the newest extract, then `gcloud run deploy --source` (Cloud Build builds the Dockerfile). Default **private** (`--no-allow-unauthenticated`); `-Public` / `--public` opens it to anyone with the link |
+| Service account `sec-dashboard` | created 2026-11-27 with **no project roles**. For the start-up refresh it needs only `roles/storage.objectViewer` on the bucket, which the project owner grants: `gcloud storage buckets add-iam-policy-binding gs://sec-fin-lakehouse-g5-lake --member=serviceAccount:sec-dashboard@sec-fin-lakehouse-g5.iam.gserviceaccount.com --role=roles/storage.objectViewer`. Until then it shows the extract baked in at deploy time |
+| Settings | 1 CPU, 2 GiB, 0 to 2 instances (scales to zero when idle, so no cost while unused), 20 users per instance, session affinity for Streamlit's websocket, 60-minute request timeout |
+
+The "Ask a question" page needs a Snowflake token; on Cloud Run that would be a Secret Manager secret in
+`us-central1` passed as `SNOWFLAKE_PAT` (not set up). Redeploy after changing the app: `powershell -File
+code\deploy_dashboard.ps1` (or `bash code/deploy_dashboard.sh`).
 
 The app shows a **Sample data** banner whenever it reads the fictional set; real data takes priority once
 `app/data/app_v1` exists. `app/data/` is git-ignored.
@@ -276,6 +309,11 @@ stored as `7372.0`, two industries and a peer-group fallback. They check that al
 fact is caught, TTM and margins, that a withheld value breaks TTM, year-over-year growth, peer levels, ranking
 direction and bands. Needs Java 17, Python 3.11 and `pyspark==3.5.3` (Dataproc 2.3 runtime);
 `python -m pytest tests/test_gold_platinum.py -q`. Pipeline-level workflow testing is Ellena's part.
+Since 2026-11-27 it also has two serving-extract tests (Ruby's flags passed through unchanged; the fallback follows her
+rules), which pass tables from memory instead of files. Result 2026-11-27 on a Windows laptop: 17 of 18 passed in one
+46-minute run; the remaining one stopped inside Spark's memory manager late in that run and passed when rerun with
+`-k serving` (2 passed). On a small laptop, run `-k "not serving"` and `-k serving` separately.
+`tests/test_app_cortex.py` (6 tests, no Spark) covers the dashboard's question box.
 
 ## 9. How this part fits the daily workflow (orchestration is Ellena's part)
 
@@ -291,7 +329,7 @@ bronze_live.py -> silver_live.py -> silver_recent_filing.py -> silver_recent_fil
 |---|---|---|---|---|---|
 | `gold_01_build_star_schema.py` | **No** | `--publish --confirm-scope=gold_v1` (by hand) | no flag = read-only preflight | `RESULT: ALL CHECKS PASSED; GOLD v1 PUBLISHED` | built from the historical FSDS snapshot; rerun only when Silver Enriched is republished, as a new version (`GOLD_VERSION`) |
 | `platinum_01_financial_health.py` | **No** | `--publish --confirm-scope=platinum_v1` (by hand) | no flag | `RESULT: ALL CHECKS PASSED; PLATINUM v1 PUBLISHED` | same; live filings stay out of the score (group decision 2026-11-20) |
-| `serving_01_app_extract.py` | **Yes, last step** | `--write` | no flag or `--check-only` | `RESULT: ALL CHECKS PASSED; APP EXTRACT WRITTEN` | refreshes the dashboard's Recent SEC filings and Ruby's `is_active` / last-filing date every morning; staged then swapped in, so a failed run keeps yesterday's extract |
+| `serving_01_app_extract.py` | **Yes, last step** | `--write` | no flag or `--check-only` | `RESULT: ALL CHECKS PASSED; APP EXTRACT WRITTEN` | refreshes the dashboard's Recent SEC filings and Ruby's `is_active` / last-filing date every morning; staged then swapped in, so a failed run keeps yesterday's extract. Since 2026-11-27 it reads Ruby's `silver_enriched/recent_filing_enriched` (step 4) and keeps her `event_category`, `needs_attention` and `attention_recent` as they are, so the dashboard's flag is exactly hers (financial-problem 8-K items 1.03, 1.05, 3.01, 4.02, filed within 90 days). Before, it re-derived the flag with an older copy of her rules (it also counted 2.04 and 2.06) and a 365-day window. If her table is missing it applies a copy of her current rules |
 
 All three exit 0 when every check passed and 1 otherwise, so a Dataproc batch FAILED state means a check failed. Only
 one Spark batch fits the CPU quota: start nothing by hand during the morning run (4:00 AM Chicago, Tue–Sat, about

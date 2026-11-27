@@ -70,6 +70,20 @@ comparison.
             st.caption('SEC XBRL coverage is thin in 2009–2010 and jumps in 2011, so peer comparisons are most reliable '
                        'from 2011 on.')
     st.markdown("""
+#### Checks you can verify
+- **Hand-check against sec.gov:** 25 pilot companies (prepackaged software, SIC 7372), revenue, net income and total
+  assets compared with the SEC's own companyfacts data: 75 of 75 values match
+  (`docs/pilot_handcheck_2026-11-22.csv`, with a sec.gov link per company).
+- **Automated checks:** Gold (34 checks), Platinum (16) and this extract are published only when every check passes.
+- **Snowflake:** every Snowflake table count equals the Spark count, and the semantic view gives the same numbers as
+  this dashboard.
+
+#### Watchlist and filing flags
+- **Watchlist:** the health score fell from each quarter to the next for at least 3 consecutive quarters (no gaps).
+- **Needs attention:** an 8-K in Ruby's "Financial problem" group (1.03 bankruptcy, 1.05 cybersecurity incident,
+  3.01 delisting notice, 4.02 earlier financials not reliable) filed within the last 90 days (her `attention_recent`
+  flag, rebuilt every weekday morning). It flags a filing, not the company.
+
 #### Limits
 - Values are **provisional**: they follow the documented Silver rules but are not audited or accounting-approved.
 - Only 8 standardized metrics exist, so there is no current ratio or debt detail (current assets and liabilities are not

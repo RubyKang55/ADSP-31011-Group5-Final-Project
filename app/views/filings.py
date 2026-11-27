@@ -19,11 +19,11 @@ def render():
     cal_index = int(qs['cal_index'].iloc[data.default_quarter_position(qs)])
     c1, c2, c3 = st.columns([1.5, 2.7, 1.2])
     level = c1.selectbox('Industry level', list(data.LEVELS), format_func=data.LEVELS.get, key='fl_level',
-                         index=list(data.LEVELS).index(st.session_state.get('ov_level', 'sic2')))
+                         index=list(data.LEVELS).index(data.keep('level', 'sic2')))
     inds = data.industries(level, cal_index)
     options = list(inds['code'])
     names = dict(zip(inds['code'], inds['name']))
-    default = st.session_state.get('ov_industry')
+    default = data.keep('industry')
     code = c2.selectbox('Industry', options, format_func=names.get,
                         index=options.index(default) if default in options else 0, key='fl_industry')
     window = c3.selectbox('Filed within', ['30 days', '90 days', '12 months', 'Any time'], index=1)
@@ -36,7 +36,11 @@ def render():
     today = dt.date.today()
     if days:
         f = f[f['filing_date'] >= today - dt.timedelta(days=days)]
-    attention = f[f['needs_attention'] & (f['filing_date'] >= today - dt.timedelta(days=365))]
+    # Ruby's attention_recent (financial-problem 8-K filed within her 90-day window); older extracts lack it.
+    if 'attention_recent' not in f.columns:
+        f['attention_recent'] = False
+    f['attention_recent'] = f['attention_recent'].fillna(False).astype(bool)
+    attention = f[f['attention_recent']]
 
     st.markdown(T.hero('SEC filings · %s' % window, names[code].split(' · ', 1)[-1],
                        'Each company\'s newest 10-K, 10-Q and 8-K filings from the live SEC feed and the EDGAR snapshot. '
@@ -48,7 +52,8 @@ def render():
         ('Annual reports (10-K)', '{:,}'.format(int(f['form'].str.startswith('10-K').sum())), None),
         ('Quarterly reports (10-Q)', '{:,}'.format(int(f['form'].str.startswith('10-Q').sum())), None),
         ('Event reports (8-K)', '{:,}'.format(int(f['form'].str.startswith('8-K').sum())), None),
-        ('Need attention', '{:,}'.format(len(attention)), 'bankruptcy, delisting, impairment, restatement…'),
+        ('Need attention', '{:,}'.format(len(attention)),
+         'financial-problem 8-K in the last 90 days'),
     ]), unsafe_allow_html=True)
     if f.empty:
         st.info('No filings in this window.')
@@ -61,8 +66,7 @@ def render():
         st.markdown('**Newest filings**')
         html = []
         for r in f.sort_values('filing_date', ascending=False).head(14).itertuples():
-            flag = (' ' + T.pill('Needs attention', T.STATUS['critical'], '!')
-                    if bool(r.needs_attention) and (today - r.filing_date).days <= 365 else '')
+            flag = ' ' + T.pill('Needs attention', T.STATUS['critical'], '!') if r.attention_recent else ''
             link = ('<a href="%s" target="_blank">%s</a>' % (escape(r.filing_link), escape(r.form))
                     if isinstance(r.filing_link, str) and r.filing_link else '<b>%s</b>' % escape(r.form))
             html.append('<div class="filing"><span class="who">%s</span> · %s · %s%s<div>%s</div>'
@@ -72,11 +76,14 @@ def render():
         st.markdown(''.join(html), unsafe_allow_html=True)
     st.markdown(T.section('All filings in the window'), unsafe_allow_html=True)
     view = f.sort_values('filing_date', ascending=False)[
-        ['filing_date', 'display_name', 'ticker', 'form', 'event_category', 'needs_attention', 'description',
+        ['filing_date', 'display_name', 'ticker', 'form', 'event_category', 'attention_recent', 'description',
          'filing_link']]
     st.dataframe(view, hide_index=True, use_container_width=True, height=min(520, 38 + 35 * len(view)),
                  column_config={'filing_date': st.column_config.DateColumn('Filed'),
                                 'display_name': st.column_config.TextColumn('Company', width='medium'),
-                                'needs_attention': st.column_config.CheckboxColumn('Attention'),
+                                'attention_recent': st.column_config.CheckboxColumn('Attention'),
                                 'description': st.column_config.TextColumn('Description', width='large'),
                                 'filing_link': st.column_config.LinkColumn('SEC page', display_text='Open')})
+    st.caption('"Needs attention" = an 8-K in Ruby\'s "Financial problem" group (item 1.03 bankruptcy, 1.05 '
+               'cybersecurity incident, 3.01 delisting notice, 4.02 earlier financials not reliable) filed within the '
+               'last 90 days (her attention_recent flag). It flags the filing, not the company.')

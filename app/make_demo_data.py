@@ -214,7 +214,9 @@ def make_filings(comp, fin):
             rows.append(dict(cik=c.cik, accession_number='99%08d-26-%06d' % (int(c.cik[2:]), rank), form=form,
                              filing_date=d.date(), report_date=None, description=desc, filing_link=None,
                              source='sample', recent_rank=rank, event_category=cat,
-                             needs_attention=cat == 'Financial problem'))
+                             needs_attention=cat == 'Financial problem',
+                             attention_recent=cat == 'Financial problem'
+                             and (pd.Timestamp.today() - d).days <= 90))
     return pd.DataFrame(rows)
 
 

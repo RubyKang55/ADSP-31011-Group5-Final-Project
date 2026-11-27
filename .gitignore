@@ -1,0 +1,3 @@
+# Snowflake token for the "Ask a question" page: never commit it
+.streamlit/secrets.toml
+app/.streamlit/secrets.toml
