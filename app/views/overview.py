@@ -1,5 +1,5 @@
-"""Industry overview: who is strongest, weakest, improving and declining in one industry and quarter."""
-import datetime as dt
+"""Industry page: who is strongest, weakest, improving and declining in one industry and quarter, how the scores
+spread, and how the industry's medians moved since 2009 (opened from the industry ranking)."""
 from html import escape
 
 import pandas as pd
@@ -9,11 +9,14 @@ import charts
 import data
 import nav
 import theme as T
+from views.industries import level_picker, quarter_picker
 
 SIZES = {'All sizes': 0, 'Assets ≥ $10M': 1e7, 'Assets ≥ $100M': 1e8, 'Assets ≥ $1B': 1e9}
-TREND_RATIOS = {'net_margin': ('Net margin', '.0%'), 'revenue_growth_yoy': ('Revenue growth (TTM, YoY)', '.0%'),
-                'ocf_margin': ('Operating cash flow margin', '.0%'), 'roa': ('Return on assets', '.1%'),
-                'liabilities_to_assets': ('Liabilities / assets', '.0%')}
+# Ruby's four industry trends: growth, margins, leverage, cash flow quality (column, title, format).
+LONG_TRENDS = [('revenue_growth_yoy', 'Growth · median revenue growth (TTM, YoY)', '.0%'),
+               ('net_margin', 'Margins · median net margin (TTM)', '.0%'),
+               ('liabilities_to_assets', 'Leverage · median liabilities / assets', '.0%'),
+               ('accruals_ratio', 'Cash flow quality · median accruals ratio (lower = better)', '.1%')]
 PILLARS = [('profitability_score', 'Profitability'), ('cash_generation_score', 'Cash'), ('growth_score', 'Growth'),
            ('solvency_score', 'Solvency'), ('earnings_quality_score', 'Earnings quality')]
 BENCH = [('net_margin', 'Net margin (TTM)', 'higher'), ('operating_margin', 'Operating margin (TTM)', 'higher'),
@@ -27,6 +30,12 @@ def _short(s, n=30):
     return s if len(s) <= n else s[:n - 1] + '…'
 
 
+def _recent_flag(r):
+    """Ruby's attention_recent: a "Financial problem" 8-K filed within her recent window (90 days)."""
+    v = getattr(r, 'attention_recent', None)
+    return v is not None and not pd.isna(v) and bool(v)
+
+
 def render():
     qs = data.quarters()
     if qs.empty:
@@ -34,22 +43,21 @@ def render():
         return
 
     # ---- one filter row; everything below follows it
+    st.page_link(nav.PAGES['industries'], label='All industries', icon=':material/arrow_back:')
     c1, c2, c3, c4 = st.columns([1.5, 2.7, 0.9, 1.0])
-    level = c1.selectbox('Compare within', list(data.LEVELS), format_func=data.LEVELS.get, key='ov_level')
-    q_label = c3.selectbox('Quarter', list(qs['cal_label']), index=data.default_quarter_position(qs), key='ov_quarter',
-                           help='Defaults to the newest quarter with full coverage; the newest quarters fill in as '
-                                'companies file.')
-    cal_index = int(qs.loc[qs['cal_label'] == q_label, 'cal_index'].iloc[0])
+    level = level_picker(c1)
+    q_label, cal_index = quarter_picker(c3, qs)
     inds = data.industries(level, cal_index)
     if inds.empty:
         st.info('No industries with scored companies in %s.' % q_label)
         return
     options = list(inds['code'])
     labels = dict(zip(inds['code'], ['%s  (%d)' % (n, k) for n, k in zip(inds['name'], inds['companies'])]))
-    default = st.session_state.get('ov_industry')
+    default = data.keep('industry')
     code = c2.selectbox('Industry  (companies scored)', options, format_func=labels.get,
-                        index=options.index(default) if default in options else 0)
-    st.session_state['ov_industry'] = code
+                        index=options.index(default) if default in options else 0, key='w_industry')
+    data.remember('industry', code)
+    st.session_state['ov_industry'], st.session_state['ov_level'] = code, level   # filings page reads these
     size = c4.selectbox('Company size', list(SIZES), key='ov_size')
     df = data.industry_quarter(level, code, cal_index, SIZES[size])
     scored = df[df['health_score'].notna()].copy()
@@ -62,7 +70,7 @@ def render():
     n = len(scored)
     trend = scored['trend_label'].value_counts()
     band = scored['health_band'].value_counts()
-    st.markdown(T.hero('Industry overview · %s' % q_label, ind_name.title() if ind_name.isupper() else ind_name,
+    st.markdown(T.hero('Industry · %s' % q_label, ind_name.title() if ind_name.isupper() else ind_name,
                        'Which companies in this industry are getting financially stronger or weaker? Every company is '
                        'scored 0–100 against its industry peers in the same calendar quarter (50 = middle of the pack).',
                        chips=['%d companies scored' % n, data.LEVELS[level], size,
@@ -125,28 +133,55 @@ def render():
                         use_container_width=True, config={'displayModeBar': False})
         st.caption('Darker blue = stronger than peers on that pillar. The number after each name is the overall score.')
 
-    # ---- profitability vs growth, industry trend
-    a, b = st.columns([1.15, 1])
+    # ---- score distribution and this industry's watchlist
+    a, b = st.columns([1, 1])
     with a.container(border=True):
+        st.plotly_chart(charts.score_histogram(scored['health_score'], 'How the %d scores spread out' % n),
+                        use_container_width=True, config={'displayModeBar': False})
+        st.caption('Red = Weak (< 35), amber = Moderate, green = Strong (≥ 65). Dotted line = industry median.')
+    with b.container(border=True):
+        w = data.watchlist(cal_index, 3, level, code)
+        st.markdown('**Watchlist in this industry · score fell 3+ quarters in a row**')
+        if w.empty:
+            st.caption('No company in this industry has a falling streak ending in %s.' % q_label)
+        else:
+            wv = w[['display_name', 'quarters_falling', 'score_before', 'score_now', 'serious_8k_recent']].head(12)
+            wv = wv.assign(serious_8k_recent=wv['serious_8k_recent'].map(
+                lambda v: '! Yes' if (not pd.isna(v)) and bool(v) else ''))
+            st.dataframe(wv, hide_index=True, use_container_width=True, column_config={
+                'display_name': st.column_config.TextColumn('Company', width='large'),
+                'quarters_falling': st.column_config.NumberColumn('Quarters falling', format='%d'),
+                'score_before': st.column_config.NumberColumn('Score before', format='%.0f'),
+                'score_now': st.column_config.NumberColumn('Now', format='%.0f'),
+                'serious_8k_recent': st.column_config.TextColumn('Recent serious 8-K')})
+            st.page_link(nav.PAGES['watchlist'], label='Full watchlist', icon=':material/arrow_forward:')
+
+    # ---- profitability vs growth
+    with st.container(border=True):
         fig, outside = charts.quadrant_scatter(scored, 'revenue_growth_yoy', 'net_margin', 'display_name',
                                                'Revenue growth', 'Net margin')
         st.plotly_chart(fig, use_container_width=True, config={'displayModeBar': False})
         if outside:
             st.caption('%d companies with extreme values sit outside the trimmed axes; they are in the table below.'
                        % outside)
-    with b.container(border=True):
-        ratio = st.selectbox('Industry trend', list(TREND_RATIOS), format_func=lambda r: TREND_RATIOS[r][0],
-                             key='ov_trend_ratio', label_visibility='collapsed')
-        tr = data.industry_trend(level, code, ratio, SIZES[size], cal_index - 4 * 6)
-        if tr.empty:
-            st.info('Not enough companies to draw a trend.')
-        else:
-            st.plotly_chart(charts.band_line(tr, 'cal_label', 'p50', 'p25', 'p75',
-                                             '%s · median and middle half' % TREND_RATIOS[ratio][0],
-                                             y_fmt=TREND_RATIOS[ratio][1]),
+
+    # ---- the industry's medians since 2009, with 2009, 2020 and 2022 marked
+    st.markdown(T.section('Industry medians since 2009 · growth, margins, leverage, cash flow quality'),
+                unsafe_allow_html=True)
+    hist = data.industry_history(level, code, [r for r, _, _ in LONG_TRENDS])
+    cols = st.columns(2)
+    for i, (r, title, fmt) in enumerate(LONG_TRENDS):
+        with cols[i % 2].container(border=True):
+            if hist[r].notna().sum() < 4:
+                st.caption('%s: not enough companies for a stable median.' % title)
+                continue
+            st.plotly_chart(charts.trend_with_events(hist, 'year', r, title, y_fmt=fmt),
                             use_container_width=True, config={'displayModeBar': False})
-            with st.expander('View data'):
-                st.dataframe(tr, hide_index=True, use_container_width=True)
+    st.caption('All companies in the industry, every quarter (the size filter does not apply here). A quarter is shown '
+               'when at least 5 companies have the ratio. Shaded: 2009 financial crisis, 2020 COVID-19, 2022 inflation '
+               'and rate hikes. Trailing-twelve-month ratios need a year of filings, so the lines start after 2009.')
+    with st.expander('View data'):
+        st.dataframe(hist.drop(columns=['year']), hide_index=True, use_container_width=True)
 
     # ---- industry vs market, and recent filings in the industry
     a, b = st.columns([1, 1])
@@ -175,12 +210,10 @@ def render():
             st.caption('No recent filings in the extract.')
         else:
             f = f.sort_values('filing_date', ascending=False).head(8)
-            today = dt.date.today()
             html = []
             for r in f.itertuples():
                 when = pd.to_datetime(r.filing_date).date() if not T.is_missing(r.filing_date) else None
-                flag = (' ' + T.pill('Needs attention', T.STATUS['critical'], '!')
-                        if bool(r.needs_attention) and when and (today - when).days <= 365 else '')
+                flag = ' ' + T.pill('Needs attention', T.STATUS['critical'], '!') if _recent_flag(r) else ''
                 link = ('<a href="%s" target="_blank">%s</a>' % (escape(r.filing_link), escape(r.form))
                         if isinstance(r.filing_link, str) and r.filing_link else '<b>%s</b>' % escape(r.form))
                 html.append('<div class="filing"><span class="who">%s</span> · %s · %s%s<div class="meta">%s</div></div>'

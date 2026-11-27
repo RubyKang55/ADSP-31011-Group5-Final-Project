@@ -1,6 +1,6 @@
-"""Company page: score and trend, the pillars behind it, where it sits among peers, ratios vs peers over time,
-financial trends, closest peers and recent SEC filings."""
-import datetime as dt
+"""Company page: header (exchange, location, website, fiscal year end), a plain-English summary from our own
+tables, score and trend, its percentile in the industry, the pillars, ratios vs peers over time, the 8 reported
+metrics, closest peers and recent SEC filings (with Ruby's attention_recent flag)."""
 from html import escape
 
 import pandas as pd
@@ -23,6 +23,73 @@ VS_PEERS = [('net_margin', 'Net margin vs peers', '.0%'), ('revenue_growth_yoy',
             ('ocf_margin', 'Operating cash flow margin vs peers', '.0%'),
             ('liabilities_to_assets', 'Liabilities / assets vs peers', '.0%')]
 LEVEL_NAME = {'sic2': 'industry group', 'division': 'sector', 'all': 'all companies'}
+# The 8 metrics Silver publishes for every company and quarter (Gain's quality policy), shown one chart each.
+METRICS8 = [('revenue', 'Revenue'), ('operating_income', 'Operating income'), ('net_income', 'Net income'),
+            ('operating_cash_flow', 'Operating cash flow'), ('capital_expenditures', 'Capital expenditures'),
+            ('total_assets', 'Total assets'), ('total_liabilities', 'Total liabilities'),
+            ('stockholders_equity', "Stockholders' equity")]
+MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+
+def _txt(v):
+    return None if T.is_missing(v) or (isinstance(v, str) and not v.strip()) else str(v).strip()
+
+
+def _fye(c):
+    v = _txt(c.get('fiscal_year_end')) or _txt(c.get('fiscal_year_end_mmdd'))
+    if not v or len(v) != 4 or not v.isdigit() or not 1 <= int(v[:2]) <= 12:
+        return None
+    return 'Fiscal year ends %s %d' % (MONTHS[int(v[:2]) - 1], int(v[2:]))
+
+
+def header_chips(c, cik, sic):
+    """Name line chips from our own data: ticker, exchange, industry, business city and state, website, fiscal
+    year end (exchange / city / state / website come from Ruby's company table when it has them)."""
+    ticker = _txt(c.get('ticker'))
+    exch = _txt(c.get('exchanges'))
+    city, state = _txt(c.get('business_city')), _txt(c.get('business_state'))
+    place = ', '.join(x.title() if x and len(x) > 2 else x for x in (city, state) if x) or None
+    return [ticker and ('%s: %s' % (exch, ticker) if exch else 'Ticker ' + ticker),
+            exch if exch and not ticker else None, 'SIC ' + sic, place and 'Based in ' + place, _fye(c),
+            'CIK ' + cik]
+
+
+def summary(name, scored, last, ya, pct_peers, n_peers, fin):
+    """Plain-English summary built only from our tables (every number below is in the charts on this page)."""
+    out = []
+    if ya is not None and not T.is_missing(ya['revenue_ttm']) and ya['revenue_ttm'] and not T.is_missing(
+            last['revenue_ttm']):
+        g = last['revenue_ttm'] / ya['revenue_ttm'] - 1
+        out.append('revenue %s %s over the last four quarters (to %s)' % (
+            'grew' if g >= 0 else 'fell', T.pct(abs(g), 0), T.money(last['revenue_ttm'])))
+    if ya is not None and not T.is_missing(ya['net_margin']) and not T.is_missing(last['net_margin']):
+        d = last['net_margin'] - ya['net_margin']
+        word = 'widened' if d > 0.005 else ('narrowed' if d < -0.005 else 'held steady')
+        out.append('net margin %s (%s → %s)' % (word, T.pct(ya['net_margin']), T.pct(last['net_margin'])))
+    sc = scored['health_score'].tolist()
+    k = 0
+    while k + 1 < len(sc) and sc[-1 - k] < sc[-2 - k] and \
+            scored['cal_index'].iloc[-1 - k] == scored['cal_index'].iloc[-2 - k] + 1:
+        k += 1
+    j = 0
+    while j + 1 < len(sc) and sc[-1 - j] > sc[-2 - j] and \
+            scored['cal_index'].iloc[-1 - j] == scored['cal_index'].iloc[-2 - j] + 1:
+        j += 1
+    if k >= 2:
+        out.append('the health score fell for %d quarters in a row (%.0f → %.0f)' % (k, sc[-1 - k], sc[-1]))
+    elif j >= 2:
+        out.append('the health score rose for %d quarters in a row (%.0f → %.0f)' % (j, sc[-1 - j], sc[-1]))
+    elif not T.is_missing(last['health_change_4q']):
+        out.append('the health score is %+.0f points vs a year ago (now %.0f)' % (last['health_change_4q'],
+                                                                                   last['health_score']))
+    text = '%s: %s.' % (escape(name), '; '.join(out)) if out else ''
+    if pct_peers is not None:
+        text += ' It scores better than %.0f%% of the other %d scored companies in %s.' % (
+            100 * pct_peers, n_peers - 1, escape(str(last['peer_group_name'])))
+    if isinstance(last['main_driver'], str) and not T.is_missing(last['main_driver_change']):
+        text += ' The pillar that moved most over the year: %s (%+.0f).' % (escape(last['main_driver'].lower()),
+                                                                          last['main_driver_change'])
+    return text.strip()
 
 
 def _pick_company():
@@ -43,7 +110,8 @@ def render():
     scored = hist[hist['health_score'].notna()]
     name = c['display_name'] or 'CIK ' + cik
     sic = '%s · %s' % (c['sic_code'], str(c['sic_description'] or '').title())
-    ticker = c['ticker'] if isinstance(c['ticker'], str) and c['ticker'] else None
+    chips = header_chips(c, cik, sic)
+    site = _txt(c.get('website'))
     # Ruby's activity flag (recent_filing.is_active): is the company still filing with the SEC?
     active = c.get('is_active')
     last_filed = c.get('last_filing_date')
@@ -54,7 +122,7 @@ def render():
     if scored.empty:
         st.markdown(T.hero('Company profile', name, 'This company has financial data but no health score yet. A score '
                            'needs at least 3 of the 5 pillars, which takes 4 consecutive publishable quarters.',
-                           chips=[ticker, 'SIC ' + sic, 'CIK ' + cik, activity]), unsafe_allow_html=True)
+                           chips=chips + [activity]), unsafe_allow_html=True)
         _financial_trends(fin)
         return
     last = scored.iloc[-1]
@@ -66,10 +134,23 @@ def render():
         'Compared with <b>%d</b> companies in <b>%s</b> (%s). Company fiscal quarter %s, period ending %s.' % (
             last['peer_count'], escape(str(last['peer_group_name'])), LEVEL_NAME[last['peer_level']],
             last['fiscal_label'], pe),
-        chips=[ticker and 'Ticker ' + ticker, 'SIC ' + sic, 'CIK ' + cik,
-               '%d quarters of data' % c['quarters_with_data'] if not T.is_missing(c.get('quarters_with_data')) else None,
-               activity]),
+        chips=chips + ['%d quarters of data' % c['quarters_with_data']
+                       if not T.is_missing(c.get('quarters_with_data')) else None, activity]),
         unsafe_allow_html=True)
+    if site:
+        url = site if site.lower().startswith('http') else 'https://' + site
+        st.markdown('<div class="muted" style="margin:-8px 0 10px 2px">Website: <a href="%s" target="_blank" '
+                    'rel="noopener">%s</a> (as listed in its SEC filings)</div>' % (escape(url), escape(site)),
+                    unsafe_allow_html=True)
+    pct_peers, n_peers = data.score_percentile(last['peer_level'], last['peer_group_code'], int(last['cal_index']),
+                                               float(last['health_score']))
+    text = summary(name, scored, last, ya, pct_peers, n_peers, fin)
+    if text:
+        with st.container(border=True):
+            st.markdown('<div class="kicker">In plain English</div><div class="subtle" style="font-size:1.0rem;'
+                        'margin-top:4px">%s</div>' % text, unsafe_allow_html=True)
+            st.caption('Written by rules from our own tables, so every number appears in the charts below. '
+                       'Not investment advice.')
 
     # ---- hero score + KPI tiles
     left, right = st.columns([1, 2.6], gap='medium')
@@ -77,6 +158,9 @@ def render():
         st.markdown('<div class="kicker">Financial health score</div><div class="hero-score">%.0f</div>'
                     '<div class="hero-sub">out of 100 vs peers</div>' % last['health_score'], unsafe_allow_html=True)
         st.markdown(T.band_pill(last['health_band']) + ' ' + T.trend_pill(last['trend_label']), unsafe_allow_html=True)
+        if pct_peers is not None:
+            st.markdown('<div class="muted" style="margin-top:8px">Better than <b>%.0f%%</b> of the %d other scored '
+                        'companies in its peer group (percentile in its industry).</div>' % (100 * pct_peers, n_peers - 1), unsafe_allow_html=True)
         if not T.is_missing(last['health_change_4q']):
             drv = ''
             if isinstance(last['main_driver'], str):
@@ -191,6 +275,18 @@ def _financial_trends(fin):
                                                         ('stockholders_equity', 'Equity')],
                                           'Balance sheet · end of quarter', zero_line=True),
                         use_container_width=True, config={'displayModeBar': False})
+    st.markdown(T.section('The 8 reported metrics · each quarter'), unsafe_allow_html=True)
+    rows = [st.columns(4), st.columns(4)]
+    for i, (col, label) in enumerate(METRICS8):
+        with rows[i // 4][i % 4].container(border=True):
+            if f[col].notna().sum() == 0:
+                st.caption('%s: not reported.' % label)
+                continue
+            st.plotly_chart(charts.multi_line(f, 'period', [(col, label)], label,
+                                              zero_line=bool((f[col] < 0).any())),
+                            use_container_width=True, config={'displayModeBar': False})
+    st.caption('Quarterly values as published by Silver (quality-checked; values withheld for review are gaps). '
+               'Income and cash flow lines are for each quarter; assets, liabilities and equity are at quarter end.')
     with st.expander('View quarterly data'):
         show = f[['fiscal_label', 'period_end_date', 'revenue', 'net_income', 'operating_cash_flow',
                   'capital_expenditures', 'total_assets', 'total_liabilities', 'stockholders_equity', 'revenue_ttm',
@@ -254,12 +350,12 @@ def _filings(cik):
     if f.empty:
         st.caption('No recent filings in the extract.')
         return
-    today = dt.date.today()
     html = []
     for r in f.itertuples():
         when = pd.to_datetime(r.filing_date).date() if not T.is_missing(r.filing_date) else None
         flag = ''
-        if bool(r.needs_attention) and when and (today - when).days <= 365:
+        rec = getattr(r, 'attention_recent', None)
+        if rec is not None and not pd.isna(rec) and bool(rec):
             flag = ' ' + T.pill('Needs attention', T.STATUS['critical'], '!')
         link = ('<a href="%s" target="_blank">%s</a>' % (escape(r.filing_link), escape(r.form))
                 if isinstance(r.filing_link, str) and r.filing_link else '<b>%s</b>' % escape(r.form))
@@ -269,4 +365,6 @@ def _filings(cik):
     with st.container(border=True):
         st.markdown(''.join(html), unsafe_allow_html=True)
     st.caption('From the live SEC feed and the EDGAR snapshot (Ruby\'s recent filings table). Labels describe the kind '
-               'of event, not what happened. The attention flag shows only for filings in the last 12 months.')
+               'of event, not what happened. "Needs attention" = a financial-problem 8-K (bankruptcy, cybersecurity incident, '
+               'delisting notice or non-reliance on earlier financials) filed in the last 90 days (Ruby\'s '
+               'attention_recent flag).')

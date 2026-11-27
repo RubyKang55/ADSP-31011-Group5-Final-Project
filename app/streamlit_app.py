@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import data  # noqa: E402
 import nav  # noqa: E402
 import theme as T  # noqa: E402
-from views import company, compare, filings, methodology, overview  # noqa: E402
+from views import ask, company, compare, filings, industries, methodology, overview, watchlist  # noqa: E402
 
 st.set_page_config(page_title='Financial Health Monitor', page_icon=':material/monitoring:', layout='wide')
 st.markdown(T.CSS, unsafe_allow_html=True)
@@ -28,11 +28,15 @@ if data.data_dir() is None:
                'the sample data with `python app/make_demo_data.py`.')
     st.stop()
 
+# Industries first (agreed with Ruby and Ellena, 2026-11-22): industry ranking -> industry page -> company page.
 nav.PAGES.update(
-    overview=st.Page(overview.render, title='Industry overview', icon=':material/insights:', default=True),
+    industries=st.Page(industries.render, title='Industry overview', icon=':material/leaderboard:', default=True),
+    industry=st.Page(overview.render, title='Industry page', icon=':material/insights:', url_path='industry'),
     company=st.Page(company.render, title='Company profile', icon=':material/domain:', url_path='company'),
+    watchlist=st.Page(watchlist.render, title='Watchlist', icon=':material/trending_down:', url_path='watchlist'),
     compare=st.Page(compare.render, title='Compare companies', icon=':material/stacked_line_chart:', url_path='compare'),
     filings=st.Page(filings.render, title='SEC filings feed', icon=':material/description:', url_path='filings'),
+    ask=st.Page(ask.render, title='Ask a question', icon=':material/forum:', url_path='ask'),
     methodology=st.Page(methodology.render, title='Methodology', icon=':material/menu_book:', url_path='methodology'),
 )
 page = st.navigation(list(nav.PAGES.values()))
