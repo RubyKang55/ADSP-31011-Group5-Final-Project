@@ -1,0 +1,55 @@
+# GitHub Actions (Ellena): checks the code on every push and pull request. No cloud access, no secrets, writes nothing.
+#   1. tests:    runs the unit tests in tests/ (Misa's Gold/Platinum/serving tests and the dashboard's Ask tests)
+#   2. workflow: checks orchestration/daily_refresh.workflow.yaml (valid YAML, every step and script exists)
+# Green check = safe to merge. Red X = click "Details" to see which test or check failed.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:   # lets anyone re-run it by hand from the Actions tab
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Unit tests (pytest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # Same versions as Dataproc Serverless runtime 2.3: Spark 3.5 on Python 3.11, Java 17
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: app/requirements.txt
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install packages
+        run: |
+          python -m pip install --upgrade pip
+          pip install "pyspark==3.5.3" pytest -r app/requirements.txt
+
+      - name: Run tests
+        env:
+          SPARK_LOCAL_HOSTNAME: localhost
+        run: python -m pytest tests -q
+
+  workflow:
+    name: Check daily workflow file
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pyyaml
+      - name: Check orchestration/daily_refresh.workflow.yaml
+        run: python orchestration/check_workflow.py
