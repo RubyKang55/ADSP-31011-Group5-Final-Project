@@ -1,6 +1,6 @@
 # Orchestration: the daily workflow (Ellena)
 
-**Status (2026-11-22): live.** One Cloud Scheduler alarm starts the Cloud Workflows workflow `sec-daily-refresh` at **4:00 AM Chicago, Tue–Sat**. It replaces Ruby's four separate clock-time jobs, which are **paused** (not deleted). First scheduled run: Tue 2026-11-24.
+**Status (2026-11-22): live.** One Cloud Scheduler alarm starts the Cloud Workflows workflow `sec-daily-refresh` at **4:00 AM Chicago, Tue–Sat**. It replaces Ruby's four separate clock-time jobs, which are **paused** (not deleted). Scheduled runs have succeeded every morning since Tue 2026-11-24.
 
 ## 1. What it does
 
@@ -51,6 +51,7 @@ Rules built in:
 | 2026-11-22 00:27 | Safe test, check-only (test copy `sec-daily-refresh-test`) | **FAILED, usefully**: bronze_live ✓, silver_live ✓, then silver_recent_filing was refused for CPU quota ("requested 12, available 4") because the previous job's machines were still shutting down. The chain stopped safely. |
 | 2026-11-22 00:41 | Safe test, check-only, after adding the cool-down and quota retry | **SUCCEEDED**: 4 jobs in order, no retries needed (enriched skipped: no check-only mode then) |
 | 2026-11-23 02:33 | **Real run**, started by the alarm ("run now") | **SUCCEEDED**: all 5 jobs, about 30 minutes. Also proved the alarm can start the workflow |
+| 2026-11-24 to 2026-11-27, 4:00 AM Chicago | **Scheduled runs** (Tue, Wed, Thu, Fri) | **All 4 SUCCEEDED**: all 5 jobs each time, 31 to 32 minutes, no manual steps |
 
 **Check-only** = each script only re-runs its own checks on the existing tables and writes nothing. Ruby added `--check-only` to the enriched job on 2026-11-22, so safe tests now cover all five steps.
 
@@ -116,7 +117,7 @@ Not in the repo yet: a draft workflow for new FSDS / Notes / EDGAR bulk files (`
 
 ## 8. Open items
 
-- **First scheduled run:** check Tue 2026-11-24 after about 4:30 AM Chicago.
+- **Daily check:** the dashboard (Cloud Run `sec-dashboard`) reads the extract this workflow writes, so check the run list if the dashboard looks stale.
 - **Quarterly chain:** a new FSDS quarter → Bronze → Silver Enriched v2 → Gold v2 → Platinum v2. Those scripts never overwrite a version, so automating it needs a versioning plan with Gain and Misa.
 - **Test copy:** `sec-daily-refresh-test` can be deleted later, or kept for safe tests.
 - **GitHub Actions** (course requirement, with workflow testing): run Misa's unit tests and validate this workflow file on each push.
