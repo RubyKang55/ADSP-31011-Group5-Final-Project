@@ -1,32 +1,50 @@
 # GitHub Actions (Ellena): checks the code on every push and pull request. No cloud access, no secrets, writes nothing.
-#   1. tests:    runs the unit tests in tests/ (Misa's Gold/Platinum/serving tests and the dashboard's Ask tests)
+#   1. tests:    runs the unit tests in tests/ (Misa's Gold/Platinum/serving tests and the dashboard's Ask tests),
+#                split into two parts that run at the same time (the Spark tests are slow: 46 min on a laptop)
 #   2. workflow: checks orchestration/daily_refresh.workflow.yaml (valid YAML, every step and script exists)
 # Green check = safe to merge. Red X = click "Details" to see which test or check failed.
+# Runs only when code changes (README-only edits skip it, to save the private repo's free Actions minutes).
 name: CI
 
 on:
   push:
+    branches: [main]
+    paths: ['code/**', 'tests/**', 'app/**', 'orchestration/**', '.github/workflows/**']
   pull_request:
-  workflow_dispatch:   # lets anyone re-run it by hand from the Actions tab
+    paths: ['code/**', 'tests/**', 'app/**', 'orchestration/**', '.github/workflows/**']
+  workflow_dispatch:   # lets anyone run it by hand from the Actions tab
+
+# A newer push to the same branch cancels the older run that is still going
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   tests:
-    name: Unit tests (pytest)
+    name: Unit tests - ${{ matrix.part }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: Gold and Platinum
+            cmd: python -m pytest tests/test_gold_platinum.py -k "not serving" -v
+          - part: Serving extract and Ask page
+            cmd: python -m pytest tests/test_app_cortex.py -v && python -m pytest tests/test_gold_platinum.py -k serving -v
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # Same versions as Dataproc Serverless runtime 2.3: Spark 3.5 on Python 3.11, Java 17
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: app/requirements.txt
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -39,15 +57,16 @@ jobs:
       - name: Run tests
         env:
           SPARK_LOCAL_HOSTNAME: localhost
-        run: python -m pytest tests -q
+          PYTHONUNBUFFERED: "1"
+        run: ${{ matrix.cmd }}
 
   workflow:
     name: Check daily workflow file
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
       - run: pip install pyyaml
