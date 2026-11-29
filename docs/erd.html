@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data Model ERD</title>
+<style>
+ :root { --ink:#1b1b1b; --navy:#003864; --bg:#ffffff; --muted:#71767a; }
+ body { margin:0; padding:24px 16px 48px; background:var(--bg); color:var(--ink);
+        font-family:"Public Sans",-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }
+ h1 { color:var(--navy); font-size:1.6rem; margin:0 0 4px; }
+ p.note { color:var(--muted); margin:0 0 24px; }
+ h2 { color:var(--navy); font-size:1.15rem; border-bottom:2px solid #e7f2fb; padding-bottom:6px; }
+ section { margin:0 auto 40px; max-width:1300px; page-break-inside:avoid; }
+ pre.mermaid { background:#fff; overflow-x:auto; }
+</style></head><body>
+<section><h1>SEC Financial Health: data model</h1>
+<p class="note">Group 5, ADSP 31011. Generated from docs/ERD.md (same diagrams; column lists and row counts are there).</p></section>
+<section><h2>1. Where this sits (OLTP-style Silver -&gt; OLAP star schema -&gt; analytics)</h2><pre class="mermaid">
+flowchart LR
+    S[&quot;Silver Enriched (Gain)&lt;br/&gt;final_silver_enriched_v1&lt;br/&gt;one row per company, fiscal quarter, metric&lt;br/&gt;+ company_history_scd2_v1, filing links&quot;]
+    G[&quot;Gold v1 (Misa)&lt;br/&gt;star schema: 1 fact + 6 dimensions&lt;br/&gt;surrogate keys, SCD2 company&quot;]
+    P[&quot;Platinum v1 (Misa)&lt;br/&gt;TTM financials, 14 ratios,&lt;br/&gt;peer percentiles, health score&quot;]
+    X[&quot;serving/app_v1&lt;br/&gt;small Parquet extract&quot;]
+    D[&quot;Streamlit dashboard&lt;br/&gt;(Cloud Run, UChicago sign-in)&quot;]
+    SF[&quot;Snowflake (zero copy)&lt;br/&gt;12 Iceberg tables -&gt; 4 marts&lt;br/&gt;-&gt; semantic view SEC_HEALTH_SV&quot;]
+    M[&quot;Claude over MCP&lt;br/&gt;SEC_HEALTH_MCP&quot;]
+    S --&gt; G --&gt; P --&gt; X --&gt; D
+    G --&gt; SF
+    P --&gt; SF --&gt; M
+</pre></section>
+<section><h2>2. Gold v1 star schema</h2><pre class="mermaid">
+erDiagram
+    DIM_COMPANY ||--o{ FACT_FINANCIAL : &quot;company_sk (version valid at filing)&quot;
+    DIM_INDUSTRY ||--o{ FACT_FINANCIAL : &quot;industry_sk&quot;
+    DIM_METRIC ||--o{ FACT_FINANCIAL : &quot;metric_sk&quot;
+    DIM_FISCAL_PERIOD ||--o{ FACT_FINANCIAL : &quot;fiscal_period_sk&quot;
+    DIM_DATE ||--o{ FACT_FINANCIAL : &quot;period_end_date_sk&quot;
+    DIM_FILING ||--o{ FACT_FINANCIAL : &quot;filing_sk&quot;
+    DIM_INDUSTRY ||--o{ DIM_COMPANY : &quot;industry_sk / current_industry_sk&quot;
+
+    FACT_FINANCIAL {
+        string cik &quot;natural key part&quot;
+        int fiscal_year &quot;natural key part&quot;
+        int fiscal_quarter &quot;natural key part&quot;
+        string metric &quot;natural key part&quot;
+        bigint company_sk FK
+        bigint industry_sk FK
+        int metric_sk FK
+        int fiscal_period_sk FK
+        int period_end_date_sk FK
+        bigint filing_sk FK
+        decimal metric_value &quot;NULL = withheld for review&quot;
+        decimal proposed_candidate_value
+        boolean is_publishable
+        string silver_quality_status
+        string value_tier
+        date period_end_date
+        int aligned_calendar_year
+        int aligned_calendar_quarter
+        int aligned_quarter_index
+        int source_duration_quarters
+        string selected_calculation_method
+        string selected_tag
+        string source_accession_number &quot;degenerate dim&quot;
+        string cf_source_match_status
+        string gold_version
+    }
+    DIM_COMPANY {
+        bigint company_sk PK &quot;hash(cik, valid_from)&quot;
+        string cik &quot;natural key&quot;
+        int version_number
+        string company_name_observed &quot;type 2&quot;
+        string sic_code &quot;type 2&quot;
+        bigint industry_sk FK &quot;type 2&quot;
+        string fiscal_year_end_mmdd
+        timestamp valid_from
+        timestamp valid_to
+        boolean is_current
+        string display_name &quot;type 1&quot;
+        string ticker &quot;type 1&quot;
+        string current_sic_code &quot;type 1&quot;
+        bigint current_industry_sk FK &quot;type 1&quot;
+        string first_observed_accession
+        string history_semantics
+    }
+    DIM_INDUSTRY {
+        bigint industry_sk PK &quot;hash(sic_code); -1 Unclassified&quot;
+        string sic_code &quot;4-digit SIC&quot;
+        string sic_description
+        string industry_label
+        string sic_major_group &quot;2-digit&quot;
+        string sic_major_group_name
+        string sic_division &quot;letter&quot;
+        string sic_division_name
+        string description_source
+    }
+    DIM_METRIC {
+        int metric_sk PK
+        string metric &quot;e.g. revenue&quot;
+        string metric_name
+        string statement &quot;income, cash flow, balance&quot;
+        string measure_type &quot;duration or instant&quot;
+        string unit
+        string preferred_method
+        string xbrl_tags
+        string description
+    }
+    DIM_FISCAL_PERIOD {
+        int fiscal_period_sk PK &quot;fiscal_year*10+quarter&quot;
+        int fiscal_year
+        int fiscal_quarter
+        string fiscal_period_label &quot;FY2025 Q3&quot;
+        int fiscal_period_index
+    }
+    DIM_DATE {
+        int date_sk PK &quot;yyyymmdd&quot;
+        date calendar_date
+        int calendar_year
+        int calendar_quarter
+        int calendar_month
+        boolean is_month_end
+        int aligned_calendar_year
+        int aligned_calendar_quarter
+        string aligned_calendar_label &quot;CY2025 Q4&quot;
+        int aligned_quarter_index
+    }
+    DIM_FILING {
+        bigint filing_sk PK &quot;hash(cik, accession)&quot;
+        string cik
+        string accession_number &quot;natural key&quot;
+        string form
+        boolean is_amendment
+        string form_label
+        timestamp accepted_at
+        date filed_date
+        date report_period_end
+        string company_name_at_filing
+        string sic_at_filing
+        string sec_filing_url
+    }
+</pre></section>
+<section><h2>3. Platinum v1 (derived, one table per question)</h2><pre class="mermaid">
+erDiagram
+    COMPANY_QUARTER_FINANCIALS ||--o| COMPANY_QUARTER_HEALTH : &quot;cik + cal_index&quot;
+    COMPANY_QUARTER_HEALTH ||--o{ PEER_RANK : &quot;cik + cal_index&quot;
+    INDUSTRY_BENCHMARK ||--o{ PEER_RANK : &quot;peer_level + peer_group_code + cal_index + ratio&quot;
+    METRIC_CATALOG ||--o{ PEER_RANK : &quot;ratio = name&quot;
+
+    COMPANY_QUARTER_FINANCIALS {
+        string cik PK
+        int fiscal_year PK
+        int fiscal_quarter PK
+        int cal_index &quot;aligned calendar quarter&quot;
+        date period_end_date
+        double revenue &quot;8 quarterly metrics&quot;
+        double revenue_ttm &quot;TTM sums, 4 consecutive quarters&quot;
+        double free_cash_flow_ttm
+        double net_margin
+        double revenue_growth_yoy
+        double liabilities_to_assets
+        int metrics_reported
+    }
+    COMPANY_QUARTER_HEALTH {
+        string cik PK
+        int cal_index PK
+        string cal_label &quot;CY2025 Q4&quot;
+        string peer_level &quot;sic2, division or all&quot;
+        string peer_group_code
+        int peer_count
+        double profitability_score &quot;5 pillar scores 0-100&quot;
+        double health_score &quot;0-100, at least 3 pillars&quot;
+        string health_band &quot;Strong, Moderate, Weak&quot;
+        double health_change_4q
+        string trend_label &quot;Improving, Steady, Declining&quot;
+        string main_driver
+        double net_margin_pctile &quot;percentile per ratio&quot;
+    }
+    PEER_RANK {
+        string cik PK
+        int cal_index PK
+        string ratio PK &quot;14 ratios&quot;
+        string pillar
+        string direction &quot;higher or lower is better&quot;
+        double value
+        bigint peer_n
+        double percentile
+        bigint rank_best
+        double score
+        double peer_median
+    }
+    INDUSTRY_BENCHMARK {
+        string peer_level PK
+        string peer_group_code PK
+        int cal_index PK
+        string ratio PK
+        string peer_group_name
+        bigint n
+        double p10
+        double p25
+        double p50
+        double p75
+        double p90
+        double mean
+    }
+    METRIC_CATALOG {
+        string name PK
+        string display_name
+        string kind &quot;base_metric, ttm, ratio, pillar_score, health_score&quot;
+        string pillar
+        string direction
+        string formula
+        string caveats
+    }
+</pre></section>
+<section><h2>4. Snowflake layer (zero copy, read in place)</h2><pre class="mermaid">
+flowchart LR
+    B[&quot;GCS bucket&lt;br/&gt;gold/v1, platinum/v1 (Delta)&quot;] --&gt;|&quot;external volume SEC_LAKE_VOL&lt;br/&gt;+ Delta catalog integration&quot;| L[&quot;SEC_HEALTH.LAKE&lt;br/&gt;12 Iceberg tables&lt;br/&gt;(7 Gold + 5 Platinum)&quot;]
+    L --&gt; MC[&quot;MART_COMPANY&lt;br/&gt;1 row per company&quot;]
+    L --&gt; MQ[&quot;MART_COMPANY_QUARTER_HEALTH&lt;br/&gt;score per company-quarter&quot;]
+    L --&gt; MF[&quot;MART_FINANCIAL_FACT&lt;br/&gt;every metric with provenance&quot;]
+    L --&gt; MB[&quot;MART_INDUSTRY_BENCHMARK&lt;br/&gt;peer quartiles&quot;]
+    MQ --&gt; SV[&quot;Semantic view SEC_HEALTH_SV&lt;br/&gt;2 tables, 5 facts, 11 dimensions, 7 metrics&quot;]
+    MC --&gt; SV
+    SV --&gt; CA[&quot;Cortex Analyst&quot;] --&gt; MCP[&quot;MCP server SEC_HEALTH_MCP&lt;br/&gt;(Claude, read-only role)&quot;]
+</pre></section>
+<script type="module">
+ import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.esm.min.mjs";
+ mermaid.initialize({ startOnLoad: true, theme: "base", er: { useMaxWidth: true }, flowchart: { useMaxWidth: true },
+   themeVariables: { primaryColor: "#e7f2fb", primaryBorderColor: "#005ea2", primaryTextColor: "#1b1b1b",
+                     lineColor: "#003864", fontFamily: "Public Sans, Segoe UI, Arial, sans-serif" } });
+</script>
+</body></html>
