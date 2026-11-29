@@ -53,6 +53,10 @@ All paths are under `gs://sec-fin-lakehouse-g5-lake/lakehouse/`.
 
 ## 3. Gold: star schema (`code/gold_01_build_star_schema.py`)
 
+**ERD and schema snapshot:** `docs/ERD.md` (renders on GitHub; `docs/erd.html` shows the diagrams full-screen for
+slides): the Gold star schema with keys and grain, the Platinum tables, the Snowflake layer, and a table of every
+published table with its primary key, foreign keys and row count.
+
 OLTP → OLAP: Gain's normalized, long Silver table becomes a dimensional model with surrogate keys and SCD2 company
 history, as the professor's deck asks.
 
