@@ -10,7 +10,8 @@ Reads:  gold/v1/dim_company, dim_industry
                                                   needs_attention, attention_recent; used as is)
         silver/edgar/recent_filing   (only if the enriched table is missing; then Ruby's rules are applied here)
         silver/edgar/submissions_extra/20261111/company   (optional: exchange and the other company-header fields
-                                                           Ruby adds there, e.g. website, business city/state)
+                                                           Ruby adds there: business city, state, region and
+                                                           fiscal year end)
 Writes: gs://<bucket>/lakehouse/serving/app_v1/<name>/  one Parquet file each:
         companies, health, financials, benchmarks, recent_filings, metric_catalog, _manifest
         (rebuilt completely on each run with --write, like Ruby's recent_filing; it is a cache, not a source of truth).
@@ -49,10 +50,10 @@ VERSION = 'app_v1'
 # Fallback only: copied from Ruby's silver_recent_filing_enriched.py on 2026-11-27 (her table is the source of truth).
 PROBLEM = ['1.03', '1.05', '3.01', '4.02']
 RECENT_DAYS = 90
-# Company-header fields taken from Ruby's company table when present (names agreed in the group email; any missing
-# column is simply empty on the company page).
-HEADER_COLS = ['exchanges', 'website', 'business_city', 'business_state', 'state_of_incorporation',
-               'fiscal_year_end', 'entity_type']
+# Company-header fields from Ruby's company table (her email of 2026-11-28; any missing column is simply empty on the
+# company page). business_city is upper case; business_region is a readable state, province or country ("United
+# States" = state unknown); fiscal_year_end is MMDD. Website is not used: the SEC leaves it blank for every company.
+HEADER_COLS = ['exchanges', 'business_city', 'business_state', 'business_region', 'fiscal_year_end', 'entity_type']
 GROUPS = [('Financial problem', PROBLEM), ('Earnings results', ['2.02']), ('Leadership change', ['5.02']),
           ('Deals and agreements', ['1.01', '1.02', '2.01']),
           ('Financing and securities', ['2.03', '2.04', '3.02', '3.03']),
@@ -127,8 +128,8 @@ def build(spark, root, fmt, tables=None):
                                               F.count('*').alias('quarters_with_data')), 'cik', 'inner')
                  .join(latest, 'cik', 'left'))
     info = {}
-    # Company header (Ruby's company table from the EDGAR submissions files): exchange today; website, business
-    # city/state etc. once Ruby adds them. Every field is optional, so the extract works with or without them.
+    # Company header (Ruby's company table from the EDGAR submissions files): exchange, business city, state, region
+    # and fiscal year end. Every field is optional, so the extract works with or without them.
     hdr_path = '/silver/edgar/submissions_extra/20261111/company'
     if exists(hdr_path):
         hdr = load(hdr_path)

@@ -34,7 +34,7 @@ jobs:
           - part: Gold and Platinum
             cmd: python -m pytest tests/test_gold_platinum.py -k "not serving" -v
           - part: Serving extract and Ask page
-            cmd: python -m pytest tests/test_app_cortex.py -v && python -m pytest tests/test_gold_platinum.py -k serving -v
+            cmd: python -m pytest tests/test_app_cortex.py tests/test_app_header.py -v && python -m pytest tests/test_gold_platinum.py -k serving -v
     steps:
       - uses: actions/checkout@v5
 

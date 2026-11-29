@@ -1,4 +1,4 @@
-"""Company page: header (exchange, location, website, fiscal year end), a plain-English summary from our own
+"""Company page: header (exchange, city and region, fiscal year end), a plain-English summary from our own
 tables, score and trend, its percentile in the industry, the pillars, ratios vs peers over time, the 8 reported
 metrics, closest peers and recent SEC filings (with Ruby's attention_recent flag)."""
 from html import escape
@@ -8,6 +8,7 @@ import streamlit as st
 
 import charts
 import data
+import header as H
 import nav
 import theme as T
 
@@ -28,30 +29,16 @@ METRICS8 = [('revenue', 'Revenue'), ('operating_income', 'Operating income'), ('
             ('operating_cash_flow', 'Operating cash flow'), ('capital_expenditures', 'Capital expenditures'),
             ('total_assets', 'Total assets'), ('total_liabilities', 'Total liabilities'),
             ('stockholders_equity', "Stockholders' equity")]
-MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-
-
-def _txt(v):
-    return None if T.is_missing(v) or (isinstance(v, str) and not v.strip()) else str(v).strip()
-
-
-def _fye(c):
-    v = _txt(c.get('fiscal_year_end')) or _txt(c.get('fiscal_year_end_mmdd'))
-    if not v or len(v) != 4 or not v.isdigit() or not 1 <= int(v[:2]) <= 12:
-        return None
-    return 'Fiscal year ends %s %d' % (MONTHS[int(v[:2]) - 1], int(v[2:]))
-
-
 def header_chips(c, cik, sic):
-    """Name line chips from our own data: ticker, exchange, industry, business city and state, website, fiscal
-    year end (exchange / city / state / website come from Ruby's company table when it has them)."""
-    ticker = _txt(c.get('ticker'))
-    exch = _txt(c.get('exchanges'))
-    city, state = _txt(c.get('business_city')), _txt(c.get('business_state'))
-    place = ', '.join(x.title() if x and len(x) > 2 else x for x in (city, state) if x) or None
+    """Name line chips from our own data: ticker and exchange, SIC industry, business city and region, fiscal year
+    end (exchange, city, region and fiscal year end come from Ruby's company table; formatting rules in header.py)."""
+    ticker = H.text(c.get('ticker'))
+    exch = H.text(c.get('exchanges'))
+    where = H.place(c.get('business_city'), c.get('business_state'), c.get('business_region'))
+    fye = H.fiscal_year_end(c.get('fiscal_year_end')) or H.fiscal_year_end(c.get('fiscal_year_end_mmdd'))
     return [ticker and ('%s: %s' % (exch, ticker) if exch else 'Ticker ' + ticker),
-            exch if exch and not ticker else None, 'SIC ' + sic, place and 'Based in ' + place, _fye(c),
-            'CIK ' + cik]
+            exch if exch and not ticker else None, 'SIC ' + sic, where and 'Based in ' + where,
+            fye and 'Fiscal year ends ' + fye, 'CIK ' + cik]
 
 
 def summary(name, scored, last, ya, pct_peers, n_peers, fin):
@@ -111,7 +98,6 @@ def render():
     name = c['display_name'] or 'CIK ' + cik
     sic = '%s · %s' % (c['sic_code'], str(c['sic_description'] or '').title())
     chips = header_chips(c, cik, sic)
-    site = _txt(c.get('website'))
     # Ruby's activity flag (recent_filing.is_active): is the company still filing with the SEC?
     active = c.get('is_active')
     last_filed = c.get('last_filing_date')
@@ -137,11 +123,6 @@ def render():
         chips=chips + ['%d quarters of data' % c['quarters_with_data']
                        if not T.is_missing(c.get('quarters_with_data')) else None, activity]),
         unsafe_allow_html=True)
-    if site:
-        url = site if site.lower().startswith('http') else 'https://' + site
-        st.markdown('<div class="muted" style="margin:-8px 0 10px 2px">Website: <a href="%s" target="_blank" '
-                    'rel="noopener">%s</a> (as listed in its SEC filings)</div>' % (escape(url), escape(site)),
-                    unsafe_allow_html=True)
     pct_peers, n_peers = data.score_percentile(last['peer_level'], last['peer_group_code'], int(last['cal_index']),
                                                float(last['health_score']))
     text = summary(name, scored, last, ya, pct_peers, n_peers, fin)
