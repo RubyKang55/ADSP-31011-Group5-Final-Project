@@ -335,10 +335,11 @@ def test_serving_uses_ruby_enriched_flags(spark, built, platinum):
            'b-1': ('Financing and securities', False, False), 'c-1': ('Quarterly report', False, False)}
     enriched = spark.createDataFrame([r + cat[r[1]] for r in rows], RF_SCHEMA + ', event_category string, '
                                      'needs_attention boolean, attention_recent boolean')
-    company = spark.createDataFrame([('0000000001', 'Nasdaq', 'https://alpha.example', 'AUSTIN', 'TX'),
-                                     ('0000000002', '', None, None, None)],
+    # Same columns as Ruby's company table (2026-11-28), including website, which the SEC leaves blank.
+    company = spark.createDataFrame([('0000000001', 'Nasdaq', '', 'AUSTIN', 'TX', 'Texas', '1231'),
+                                     ('0000000002', '', None, None, None, None, None)],
                                     'cik string, exchanges string, website string, business_city string, '
-                                    'business_state string')
+                                    'business_state string, business_region string, fiscal_year_end string')
     out, info = serving.build(spark, 'mem', 'parquet',
                               _serving_tables(spark, built, platinum, enriched=enriched, company=company))
     assert serving.checks(out, platinum['health'].count()) == []
@@ -349,7 +350,9 @@ def test_serving_uses_ruby_enriched_flags(spark, built, platinum):
     comp = {r['cik']: r for r in out['companies'].collect()}
     assert comp['0000000001']['exchanges'] == 'Nasdaq' and comp['0000000001']['business_city'] == 'AUSTIN'
     assert comp['0000000002']['exchanges'] is None                  # blank text becomes empty, not ''
-    assert comp['0000000003']['website'] is None and comp['0000000001']['is_active'] is True
+    assert comp['0000000001']['business_region'] == 'Texas' and comp['0000000001']['fiscal_year_end'] == '1231'
+    assert 'website' not in out['companies'].columns                # skipped: blank for every company
+    assert comp['0000000003']['business_city'] is None and comp['0000000001']['is_active'] is True
 
 
 def test_serving_fallback_follows_ruby_rules(spark, built, platinum):

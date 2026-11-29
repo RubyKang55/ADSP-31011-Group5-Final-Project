@@ -1,7 +1,10 @@
 # Deploy the Streamlit dashboard to Cloud Run (service sec-dashboard, us-central1). Windows twin of deploy_dashboard.sh.
 #
-#   powershell -File code\deploy_dashboard.ps1            # private: only signed-in project members can open it
-#   powershell -File code\deploy_dashboard.ps1 -Public    # anyone with the link (only after the group agrees)
+#   powershell -File code\deploy_dashboard.ps1            # UChicago accounts only, through Identity-Aware Proxy (IAP)
+#   powershell -File code\deploy_dashboard.ps1 -Public    # anyone with the link, no sign-in (not what the group chose)
+# The group chose UChicago accounts only (Ruby and Ellena, 2026-11-28): the "Ask a question" page uses Snowflake credits.
+# The project owner grants IAP access once (README section 7a): roles/run.invoker for the IAP service agent and
+# roles/iap.httpsResourceAccessor for domain:uchicago.edu.
 #
 # What it does: stages app/, the pilot hand-check CSV, .streamlit/config.toml and a copy of the newest dashboard
 # extract (gs://<bucket>/lakehouse/serving/app_v1) in a temp folder, then `gcloud run deploy --source` builds the image
@@ -35,8 +38,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'could not copy the dashboard extract from the bucket' }
     Get-ChildItem -Recurse -Filter '_SUCCESS' "$stage\app\data" | Remove-Item -Force
 
-    $auth = if ($Public) { '--allow-unauthenticated' } else { '--no-allow-unauthenticated' }
-    & $gcloud run deploy $Service --project=$Project --region=$Region --source=$stage --service-account=$SA $auth `
+    $auth = if ($Public) { @('--allow-unauthenticated', '--no-iap') } else { @('--no-allow-unauthenticated', '--iap') }
+    & $gcloud run deploy $Service --project=$Project --region=$Region --source=$stage --service-account=$SA @auth `
         --memory=2Gi --cpu=1 --min-instances=0 --max-instances=2 --concurrency=20 --timeout=3600 `
         --session-affinity --cpu-boost --set-env-vars="SEC_DATA_BUCKET=$Bucket" --quiet
     if ($LASTEXITCODE -ne 0) { throw 'gcloud run deploy failed' }
