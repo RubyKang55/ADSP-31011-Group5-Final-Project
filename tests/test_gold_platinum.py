@@ -300,7 +300,7 @@ RF_SCHEMA = ('cik string, accession_number string, form string, filing_date date
              'company_last_filing_date date, is_active boolean, _built_at timestamp')
 
 
-def _serving_tables(spark, built, platinum, enriched=None, recent=None, company=None):
+def _serving_tables(spark, built, platinum, enriched=None, recent=None, company=None, summary=None):
     tables = {'/gold/v1/dim_company': built['dc'], '/gold/v1/dim_industry': built['di'],
               '/platinum/v1/company_quarter_health': platinum['health'],
               '/platinum/v1/company_quarter_financials': platinum['fin'],
@@ -312,6 +312,8 @@ def _serving_tables(spark, built, platinum, enriched=None, recent=None, company=
         tables['/silver/edgar/recent_filing'] = recent
     if company is not None:
         tables['/silver/edgar/submissions_extra/20261111/company'] = company
+    if summary is not None:
+        tables['/silver_enriched/recent_filing_summary'] = summary
     return tables
 
 
@@ -340,12 +342,27 @@ def test_serving_uses_ruby_enriched_flags(spark, built, platinum):
                                      ('0000000002', '', None, None, None, None, None)],
                                     'cik string, exchanges string, website string, business_city string, '
                                     'business_state string, business_region string, fiscal_year_end string')
+    # Ruby's 8-K summary table (same columns as summaries.parquet, 2026-11-29). a-1 has two rows: the newest wins.
+    # b-1 only attaches exhibits; a-2 and c-1 have no row (not summarized yet).
+    summary = spark.createDataFrame([
+        ('0000000001', 'a-1', 'summarized', 'Old text.', TS(2026, 11, 28), 'claude', 10, 5),
+        ('0000000001', 'a-1', 'summarized', 'Alpha reported a cybersecurity incident.', TS(2026, 11, 29), 'claude', 10, 5),
+        ('0000000002', 'b-1', 'exhibits_only', 'No summary available. This 8-K only attaches exhibits.',
+         TS(2026, 11, 29), None, 0, 0),
+        ('0000000009', 'z-1', 'summarized', 'A company that is not in our extract.', TS(2026, 11, 29), 'claude', 1, 1)],
+        'cik string, accession_number string, summary_status string, summary_text string, '
+        'summary_created_at timestamp, summary_model string, input_tokens long, output_tokens long')
     out, info = serving.build(spark, 'mem', 'parquet',
-                              _serving_tables(spark, built, platinum, enriched=enriched, company=company))
+                              _serving_tables(spark, built, platinum, enriched=enriched, company=company,
+                                              summary=summary))
     assert serving.checks(out, platinum['health'].count()) == []
-    got = {r['accession_number']: (r['event_category'], r['needs_attention'], r['attention_recent'])
-           for r in out['recent_filings'].collect()}
-    assert got == cat
+    rf = {r['accession_number']: r for r in out['recent_filings'].collect()}
+    got = {k: (r['event_category'], r['needs_attention'], r['attention_recent']) for k, r in rf.items()}
+    assert got == cat                                               # summaries add no rows and change no flags
+    assert rf['a-1']['summary_text'] == 'Alpha reported a cybersecurity incident.'
+    assert rf['a-1']['summary_status'] == 'summarized' and rf['b-1']['summary_status'] == 'exhibits_only'
+    assert rf['a-2']['summary_text'] is None and rf['c-1']['summary_status'] is None
+    assert 'recent_filing_summary' in info['summaries_source']
     assert 'recent_filing_enriched' in info['filings_source']
     comp = {r['cik']: r for r in out['companies'].collect()}
     assert comp['0000000001']['exchanges'] == 'Nasdaq' and comp['0000000001']['business_city'] == 'AUSTIN'
@@ -368,3 +385,5 @@ def test_serving_fallback_follows_ruby_rules(spark, built, platinum):
     assert got['c-1'] == ('Quarterly report', False, False)
     assert 'fallback' in info['filings_source']
     assert set(serving.HEADER_COLS) <= set(out['companies'].columns)  # header columns exist even without the table
+    assert set(serving.SUMMARY_COLS) <= set(out['recent_filings'].columns)  # summary columns too, all empty
+    assert out['recent_filings'].where('summary_text IS NOT NULL').count() == 0 and 'summaries_source' not in info

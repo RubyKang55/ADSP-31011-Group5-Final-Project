@@ -18,11 +18,13 @@ GRANT ROLE SEC_HEALTH_ANALYST TO USER ELLENA_KO;
 -- One-time link for her to set her own password (copy it from the result and send it to her privately).
 ALTER USER ELLENA_KO RESET PASSWORD;
 
--- Snowflake only issues programmatic access tokens to a user covered by a network policy (unless an authentication
--- policy says otherwise). If her token request is refused for that reason, an admin adds a policy for her user, e.g.
--- allowing all IPv4 addresses for the class project:
---   CREATE NETWORK POLICY IF NOT EXISTS SEC_HEALTH_PAT_POLICY ALLOWED_IP_LIST = ('0.0.0.0/0');
---   ALTER USER ELLENA_KO SET NETWORK_POLICY = SEC_HEALTH_PAT_POLICY;
+-- Snowflake only accepts programmatic access tokens from a user covered by a network policy. Ellena's token showed
+-- "Missing network policy" (2026-11-29; she used the 24-hour bypass), so her user gets one. It allows any IPv4
+-- address because the Claude desktop app connects from wherever she is; the token itself stays restricted to the
+-- read-only role. Applied to her user only, not the account, so nobody else's sign-in changes. Run 2026-11-30.
+CREATE NETWORK POLICY IF NOT EXISTS SEC_HEALTH_PAT_POLICY ALLOWED_IP_LIST = ('0.0.0.0/0')
+  COMMENT = 'Group 5: lets read-only teammates use programmatic access tokens for Claude over MCP';
+ALTER USER ELLENA_KO SET NETWORK_POLICY = SEC_HEALTH_PAT_POLICY;
 
 -- Checks
 SHOW GRANTS TO USER ELLENA_KO;

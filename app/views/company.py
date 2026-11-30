@@ -340,12 +340,13 @@ def _filings(cik):
             flag = ' ' + T.pill('Needs attention', T.STATUS['critical'], '!')
         link = ('<a href="%s" target="_blank">%s</a>' % (escape(r.filing_link), escape(r.form))
                 if isinstance(r.filing_link, str) and r.filing_link else '<b>%s</b>' % escape(r.form))
-        html.append('<div class="filing">%s · %s%s<div>%s</div><div class="meta">%s</div></div>' % (
-            link, escape(str(r.event_category)), flag, escape(str(r.description or '')),
+        html.append('<div class="filing">%s · %s%s<div>%s</div>%s<div class="meta">%s</div></div>' % (
+            link, escape(str(r.event_category)), flag, escape(str(r.description or '')), T.summary_html(r),
             'Filed %s' % when if when else ''))
     with st.container(border=True):
         st.markdown(''.join(html), unsafe_allow_html=True)
     st.caption('From the live SEC feed and the EDGAR snapshot (Ruby\'s recent filings table). Labels describe the kind '
                'of event, not what happened. "Needs attention" = a financial-problem 8-K (bankruptcy, cybersecurity incident, '
                'delisting notice or non-reliance on earlier financials) filed in the last 90 days (Ruby\'s '
-               'attention_recent flag).')
+               'attention_recent flag). Blue boxes are AI-generated summaries of 8-Ks (Claude, from the filing text, '
+               'via Ruby\'s summarize-8k job); check the SEC filing before relying on one.')

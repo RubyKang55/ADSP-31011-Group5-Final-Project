@@ -216,9 +216,9 @@ def render():
                 flag = ' ' + T.pill('Needs attention', T.STATUS['critical'], '!') if _recent_flag(r) else ''
                 link = ('<a href="%s" target="_blank">%s</a>' % (escape(r.filing_link), escape(r.form))
                         if isinstance(r.filing_link, str) and r.filing_link else '<b>%s</b>' % escape(r.form))
-                html.append('<div class="filing"><span class="who">%s</span> · %s · %s%s<div class="meta">%s</div></div>'
+                html.append('<div class="filing"><span class="who">%s</span> · %s · %s%s%s<div class="meta">%s</div></div>'
                             % (escape(_short(r.display_name, 34)), link, escape(str(r.event_category)), flag,
-                               'Filed %s' % when if when else ''))
+                               T.summary_html(r), 'Filed %s' % when if when else ''))
             st.markdown(''.join(html), unsafe_allow_html=True)
             st.page_link(nav.PAGES['filings'], label='See all filings for this industry', icon=':material/arrow_forward:')
 

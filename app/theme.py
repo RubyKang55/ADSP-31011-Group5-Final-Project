@@ -117,6 +117,13 @@ div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > div[data-testid="stV
 .filing .meta { color: %(muted)s; font-size: 0.8rem; }
 .filing a { color: %(blue)s; text-decoration: none; font-weight: 600; }
 .filing .who { color: %(navy)s; font-weight: 600; }
+.ai-sum { margin-top: 4px; padding: 6px 10px; background: %(blue_light)s; border-left: 3px solid %(blue)s;
+  border-radius: 4px; font-size: 0.88rem; color: %(ink)s; }
+.ai-sum.none { background: transparent; border-left-color: %(border)s; color: %(muted)s; }
+.ai-sum .ai-tag { display: inline-block; font-size: 0.7rem; font-weight: 700; text-transform: uppercase;
+  letter-spacing: 0.05em; color: %(blue)s; border: 1px solid %(blue)s; border-radius: 999px; padding: 0 6px;
+  margin-right: 4px; background: %(surface)s; }
+.ai-sum a { font-weight: 600; }
 .banner { border: 1px solid #f1c21b; background: #fff7e0; color: %(ink)s; padding: 8px 14px; border-radius: 6px;
   font-size: 0.86rem; margin-bottom: 12px; }
 .footnote { color: %(muted)s; font-size: 0.78rem; border-top: 1px solid %(border)s; padding-top: 10px; margin-top: 28px; }
@@ -189,6 +196,29 @@ def delta_html(v, fmt='pct', good_when_up=True, suffix=' vs a year ago'):
     good = (v >= 0) == good_when_up
     txt = (pct(v, signed=True) if fmt == 'pct' else ('%+.1f pts' % (100 * v) if fmt == 'pts' else '%+.0f' % v))
     return '<span class="%s">%s %s</span>%s' % ('up' if good else 'down', '▲' if v >= 0 else '▼', txt, suffix)
+
+
+def _val(r, name):
+    v = getattr(r, name, None)
+    try:
+        if v is None or v != v:   # None / NaN / pandas NA
+            return None
+    except (TypeError, ValueError):
+        return None
+    return v
+
+
+def summary_html(r):
+    """Ruby's 8-K summary for one filing row (itertuples). 'summarized' -> the AI summary, labeled AI-generated, with
+    the SEC link; any other status -> her fixed "No summary available..." text, muted; no summary row -> nothing."""
+    text, status, link = _val(r, 'summary_text'), _val(r, 'summary_status'), _val(r, 'filing_link')
+    if not text:
+        return ''
+    if status != 'summarized':
+        return '<div class="ai-sum none">%s</div>' % escape(str(text))
+    src = (' <a href="%s" target="_blank" rel="noopener">Read the filing on sec.gov</a>' % escape(str(link))
+           if link else '')
+    return ('<div class="ai-sum"><span class="ai-tag">AI-generated</span> %s%s</div>' % (escape(str(text)), src))
 
 
 def section(title):
