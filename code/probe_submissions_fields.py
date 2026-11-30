@@ -64,6 +64,9 @@ for r in rows:
         print("PROBE %s top-level keys: %s" % (member, sorted(obj.keys())), flush=True)
         print("PROBE name=%r sic=%r sicDescription=%r tickers=%r" % (obj.get("name"), obj.get("sic"), obj.get("sicDescription"),
                                                                  obj.get("tickers")), flush=True)
+        print("PROBE website=%r investorWebsite=%r fiscalYearEnd=%r business address=%r"
+              % (obj.get("website"), obj.get("investorWebsite"), obj.get("fiscalYearEnd"),
+                 (obj.get("addresses") or {}).get("business")), flush=True)
         recent = (obj.get("filings") or {}).get("recent") or {}
     print("PROBE filing-list keys: %s" % sorted(recent.keys()), flush=True)
     n = len(recent.get("accessionNumber", []))

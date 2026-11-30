@@ -25,22 +25,27 @@ SEC XBRL feed (every 10 min, weekdays 5 AM - 9 PM Chicago)
         |  Cloud Run job live-poller
         v
 landing/live/ (10-K/10-Q zips)   landing/live_companyfacts/   manifest/live_manifest.csv
-        |  Spark batch live-bronze-daily, 4:00 AM Chicago, Tue-Sat (bronze_live.py)
+        |  Step 1 of the morning workflow (bronze_live.py)
         v
 bronze/live_filings   bronze/live_companyfacts
-        |  Spark batch live-silver-daily, 4:30 AM Chicago, Tue-Sat (silver_live.py)
+        |  Step 2 (silver_live.py)
         v
 silver/edgar/live/filing    silver/edgar/live/fact
-        |  Spark batch live-recent-filing-daily, 4:50 AM Chicago, Tue-Sat (silver_recent_filing.py)
+        |  Step 3 (silver_recent_filing.py)
         v
 silver/edgar/recent_filing   ->  Misa's Gold layer / the dashboard
-        |  Spark batch live-recent-filing-enriched-daily, 5:20 AM Chicago, Tue-Sat (silver_recent_filing_enriched.py)
+        |  Step 4 (silver_recent_filing_enriched.py)
         v
 silver_enriched/recent_filing_enriched   (industry, event category, attention flags; optional for Gold)
+        |  Step 5 (Misa's serving_01 extract)
 ```
 
-All tables are Delta tables under `gs://sec-fin-lakehouse-g5-lake/lakehouse/`. Only one Spark batch fits the project's CPU
-quota, so nothing else should run between 4:00 and 5:30 AM Chicago.
+All tables are Delta tables under `gs://sec-fin-lakehouse-g5-lake/lakehouse/`. The five steps are run in order by Ellena's
+workflow, started by Cloud Scheduler job `sec-daily-refresh-4am` (`0 4 * * 2-6`, America/Chicago, Tuesday to Saturday). Each
+step waits for the previous one, with a 90 s pause and a retry if the CPU quota is busy. The first unattended run (2026-11-24)
+took about 21 minutes, and Ellena reports that all scheduled runs Tuesday to Friday that week succeeded at about 31 minutes
+each (details in `README_ORCHESTRATION.md`), so the chain ends around 4:30 AM Chicago. Only one Spark batch fits the project's
+CPU quota, so nothing else should run between 4:00 and 5:00 AM Chicago.
 
 ## 3. The polling step (summary)
 
@@ -160,10 +165,8 @@ which are not companies with financial data, so industry comparisons should use 
 
 **Result with `attention_recent` (Dataproc 2026-11-21, batch `865e3c03…`):** all five checks passed, 136,891 rows. 235 rows
 (210 companies) are flagged and were filed within the last 90 days, against 6,493 flagged rows over all time. Because
-`attention_recent` counts back from the build date, the table is rebuilt every morning: Cloud Scheduler job
-`live-recent-filing-enriched-daily` (`20 5 * * 2-6`, America/Chicago, 5:20 AM, after the 4:50 AM job; same Dataproc batch request
-as the other jobs, created by copying `live-recent-filing-daily` and changing only the script name; first scheduled run
-2026-11-24). Off switch: `gcloud scheduler jobs pause live-recent-filing-enriched-daily --location=us-central1`.
+`attention_recent` counts back from the build date, the table is rebuilt every morning as step 4 of the morning workflow
+(see section 2). It first ran unattended on 2026-11-24 as part of that workflow and succeeded.
 
 **Result after the backfill and the new columns (2026-11-21, batches `ac072d78…` Bronze, `1def385a…` Silver, `6930d851…`
 recent filings, `4b9fbea1…` enriched):** all checks passed at every step. Live Bronze and Silver have 2,372 filing rows (52,857
@@ -185,12 +188,44 @@ inactive companies (the `is_active` column). Smaller notes: 61% of company names
 descriptions are longer than 250 characters, the live `filing` rows from before the 8-K change have no company name (the name
 fallback in `recent_filing` still names every company), and one 10-K (CIK 0001126956) is `gave_up`.
 
+## 5d. 8-K summaries (Claude), built 2026-11-29
+
+`code/summarize_8k.py` writes a short plain-English summary for each recent 8-K, for the dashboard's Recent SEC filings box (Gain's
+idea, agreed by the group as a stretch goal). It is plain Python, not Spark: it has to reach the SEC and the Claude API, and
+Dataproc Serverless in this project has no internet. It runs as Cloud Run job `summarize-8k` (service account `sec-summary`, which
+can read the bucket and the two secrets it needs; the Claude key is Secret Manager secret `anthropic-api-key`, the SEC contact is
+`sec-contact-email`; neither is in any file).
+
+- **What it does:** reads `silver_enriched/recent_filing_enriched`, keeps 8-K and 8-K/A rows filed in the last 30 days, skips filings
+  already in the summary table, opens each filing's index page, takes the first document, cuts its text to 12,000 characters, and asks
+  Claude (`claude-haiku-5-5`, thinking switched off, under 60 words, "state only what the text says") for a 2 to 3 sentence summary.
+  Flagged filings (`attention_recent`) go first, then the newest. `--max-new` caps the Claude calls per run. Dry run is the default.
+- **No Claude call for:** `exhibits_only` (Item 9.01 alone; the main page has no text) and `no_items` (no item numbers listed). They get
+  a fixed message that starts "No summary available" and says why. `no_text` (page with almost no text) and `unavailable` (Claude gave
+  nothing usable; retried on the next run) work the same way.
+- **Table:** `lakehouse/silver_enriched/recent_filing_summary/summaries.parquet` (one small Parquet file, not Delta; Spark reads it with
+  `spark.read.parquet`). Columns: `cik`, `accession_number`, `summary_status` (summarized / exhibits_only / no_items / no_text /
+  unavailable), `summary_text`, `summary_created_at`, `summary_model`, `input_tokens`, `output_tokens`. The dashboard must label the
+  text "AI-generated" and show the SEC link next to it.
+- **Results (Cloud Run, 2026-11-29):** a 20-filing trial summarized 19 (one failed) and wrote the 34 fixed messages (all `exhibits_only`);
+  it used 50,304 input and 3,471 output tokens. Reading the 19 summaries showed they state dates, amounts and deadlines and hedge with
+  "the filing says"; one was cut off mid-sentence at a 250-token limit, which led to a higher limit and a rule that keeps only whole
+  sentences. A 150-filing run then had 12 filings with no text: the log showed the model returned only a `thinking` block (Haiku 5.5
+  thinks by default and used the whole token limit). With thinking switched off, a further run summarized 150 of 150 with no failures
+  (413,559 input and 18,589 output tokens; 6 min 24 s, about 2.6 seconds per filing). I have not yet compared the summaries with the
+  SEC filings; two or three should be checked by hand.
+- **Cost:** at the prices listed on Anthropic's page for Haiku 5.5 ($0.10 per million input tokens, $0.50 per million output tokens;
+  checked by search, not against the bill), a 150-filing run is about $0.05 and the whole 30-day backlog (about 4,700 filings) about
+  $1.70. The real cost is on the Anthropic Console's usage page.
+- **Not done yet:** the nightly run (to be a step before `serving_01` in Ellena's workflow, not allowed to fail the morning run),
+  and the join into Misa's `serving_01` extract and the dashboard display. Backlog runs are started by hand: `gcloud run jobs execute summarize-8k --region us-central1 --async`.
+
 ## 6. How to run
 
 ```bash
-bash submit_batch.sh silver_live.py              # live Silver (also scheduled: live-silver-daily)
+bash submit_batch.sh silver_live.py              # live Silver (also step 2 of the morning workflow)
 bash submit_batch.sh silver_recent_filing.py     # recent filings table (add --check-only to recheck without writing)
-bash submit_batch.sh silver_recent_filing_enriched.py   # industry / category / attention columns (also scheduled: live-recent-filing-enriched-daily; add --check-only to recheck without writing)
+bash submit_batch.sh silver_recent_filing_enriched.py   # industry / category / attention columns (also step 4 of the morning workflow; add --check-only to recheck without writing)
 ```
 
 One-off gap backfill (Cloud Shell, in `~/poller`, on a weekend or at night, never while the poller runs; first a dry run):
@@ -202,9 +237,9 @@ python3 backfill_gap.py --bucket sec-fin-lakehouse-g5-lake --apply    # appends 
 ```
 
 Then run `bronze_live.py`, `silver_live.py`, `silver_recent_filing.py` and `silver_recent_filing_enriched.py` once by hand, one
-after another (the scheduled jobs would do it from the next Tuesday).
+after another (the morning workflow does it from the next Tuesday).
 
-Run them one after another, never together and never between 4:00 and 5:30 AM Chicago. The scheduled jobs run the copy of
+Run them one after another, never together and never between 4:00 and 5:00 AM Chicago. The workflow runs the copy of
 each script that is in the bucket, so rerun the command after editing a script.
 
 ## 7. Limits and open points
@@ -234,11 +269,13 @@ each script that is in the bucket, so rerun the command after editing a script.
 - **The description is a label, not a summary.** A short Claude summary on demand (for example through the MCP tools) was
   discussed as a later option; see `notes_8k_feed_and_news_research.md`. Outside news is not part of the data.
 - **Freshness:** a filing reaches Silver the morning after it arrives (daily batches).
-- **`recent_filing` is scheduled** as Cloud Scheduler job `live-recent-filing-daily` (`50 4 * * 2-6`, America/Chicago, after the
-  4:30 AM live Silver job; same Dataproc batch request as the other two jobs). A scheduler-started test run on 2026-11-20
-  (batch `f59f511a…`) passed all five checks. It is the fourth scheduler job and `live-recent-filing-enriched-daily` is the
-  fifth (the free tier may cover only three; extra jobs cost about $0.10 a month each, from memory, not
-  verified). Off switch: `gcloud scheduler jobs pause live-recent-filing-daily --location=us-central1`.
+- **Scheduling moved to one workflow (2026-11-24).** Ellena's workflow, started by Cloud Scheduler job
+  `sec-daily-refresh-4am`, now runs the five morning steps in order. The four earlier jobs (`live-bronze-daily`,
+  `live-silver-daily`, `live-recent-filing-daily`, `live-recent-filing-enriched-daily`) are paused, not deleted, and can be
+  resumed if the workflow is ever switched off. The poller job stays enabled. Scheduler-started test runs of the earlier
+  jobs had passed all checks (for example batch `f59f511a…` for `recent_filing` on 2026-11-20). Off switch:
+  `gcloud scheduler jobs pause sec-daily-refresh-4am --location=us-central1`. The workflow's service account needed the
+  `roles/workflows.invoker` role to start it.
 - **About 1% of poller runs stop on an SEC rate limit (HTTP 429)** and the next run recovers; no filings were lost in the
   checks so far.
 - Companies with neither a name nor a ticker show only the CIK; the dashboard can use `has_financial_data` to list only
