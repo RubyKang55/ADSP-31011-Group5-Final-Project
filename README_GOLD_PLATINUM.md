@@ -237,12 +237,14 @@ declining: the same numbers the dashboard shows from the separate Dataproc extra
 |---|---|
 | Cortex Analyst on `SEC_HEALTH_SV` (Snowsight playground) | "Which industry groups had the most companies improving in CY2025 Q4?" became SQL on the semantic view and returned Chemicals and Allied Products 38, Business Services 33, Electronic and Other Electrical Equipment 27, the same as the smoke test and the dashboard |
 | Read-only role `SEC_HEALTH_ANALYST` | usage on `SEC_HEALTH_WH`, `SEC_HEALTH`, `SEC_HEALTH.MARTS`; select on the marts and the semantic view; `SNOWFLAKE.CORTEX_USER`. No access to `LAKE`, no write rights. Querying the semantic view as this role returned 316 scored / 38 improving / 47 declining (Chemicals, CY2025 Q4) |
-| MCP server `SEC_HEALTH.MARTS.SEC_HEALTH_MCP` | created; one tool, `sec-financial-health` (type `CORTEX_ANALYST_MESSAGE` on `SEC_HEALTH_SV`). There is on purpose no free-form SQL tool, so Claude can only ask questions the semantic view defines |
+| MCP server `SEC_HEALTH.MARTS.SEC_HEALTH_MCP` | two tools: `sec-financial-health` (type `CORTEX_ANALYST_MESSAGE` on `SEC_HEALTH_SV`, writes the SQL) and, since 2026-11-30, `run-sql` (type `SYSTEM_EXECUTE_SQL`, runs it and returns the rows). Ellena's first test (2026-11-29) connected the Claude desktop app but only got the SQL back, so the runner was added. It runs with the caller's role, so a token restricted to `SEC_HEALTH_ANALYST` can only SELECT the marts and the semantic view (no `LAKE` tables, no writes) |
+| Teammate user `ELLENA_KO` (`snowflake/05_team_user.sql`) | read-only (`SEC_HEALTH_ANALYST`), created 2026-11-29; she set her own password through a one-time link (no password typed or emailed). Network policy `SEC_HEALTH_PAT_POLICY` on her user only (2026-11-30), because Snowflake rejects access tokens from users without one ("Missing network policy") |
 
 **Connecting Claude (each person does this for themselves; never commit a token):**
 
 1. In Snowsight: profile > Settings > Authentication > Programmatic access tokens > Generate, restricted to role
-   `SEC_HEALTH_ANALYST`. Snowflake may require a network policy for the user before it issues the token.
+   `SEC_HEALTH_ANALYST`. Snowflake requires a network policy on the user for the token to work (see
+   `snowflake/05_team_user.sql`).
 2. Endpoint: `https://JAVQZEO-GF06439.snowflakecomputing.com/api/v2/databases/SEC_HEALTH/schemas/MARTS/mcp-servers/SEC_HEALTH_MCP`
 3. Claude Code: `claude mcp add --transport http sec-health <endpoint> --header "Authorization: Bearer <token>"`.
    Claude Desktop / claude.ai custom connectors use OAuth instead, which needs a Snowflake OAuth security
@@ -268,7 +270,16 @@ switch pages.
 | Company profile | **header from our data** (ticker and exchange, SIC industry, business city and region, fiscal year end, all from Ruby's company table and formatted by `app/header.py` with her rules of 2026-11-28: city title-cased, region shown unless it is just "United States", MMDD shown as "Sept 26", invalid values hidden, no website because the SEC leaves it blank); **plain-English summary** written by rules from our tables (revenue change, margin change, falling or rising streak, percentile, main driver; every number is on the page); score with band, trend and **percentile within its industry**; 8 KPI tiles; score history; pillars; position among peers; four ratios vs the peer median; TTM trends; **the 8 reported metrics, one chart each**; peer table; closest peers; recent SEC filings with Ruby's `attention_recent` flag |
 | Watchlist | companies whose score fell in each of at least N consecutive quarters (default 3) up to the chosen quarter; recent serious 8-K first (Ruby's `attention_recent`); filter by industry; select a row to open the company |
 | Compare companies | up to 5 companies on one measure over time, plus a side-by-side table |
-| SEC filings feed | per industry and time window: what kinds of events were filed, filings needing attention (`attention_recent`), links to sec.gov |
+| SEC filings feed | per industry and time window: what kinds of events were filed, filings needing attention (`attention_recent`), links to sec.gov, and Ruby's **AI-generated 8-K summaries** (2026-11-30) |
+
+**8-K summaries (Ruby's `summarize-8k` job, 2026-11-30).** Ruby's Cloud Run job writes Claude summaries of recent 8-Ks
+to `silver_enriched/recent_filing_summary/` (plain Parquet, one row per `cik` + `accession_number`); Ellena's workflow
+runs it before the extract. `serving_01_app_extract.py` left-joins it onto `recent_filings` (newest row per filing;
+a check confirms the join adds no rows) and carries `summary_status`, `summary_text`, `summary_created_at` and
+`summary_model`. The dashboard shows a summarized filing's text in a blue box labeled **AI-generated** with the
+sec.gov link next to it (company page, industry page, filings feed); other statuses show Ruby's fixed "No summary
+available…" reason in grey; filings without a row (not summarized yet) show nothing. Rendering is
+`theme.summary_html`, tested in `tests/test_app_header.py` (text is escaped, never raw HTML).
 | Ask a question | plain-English questions answered by Snowflake Cortex Analyst on `SEC_HEALTH_SV` (the same semantic view Claude uses over MCP), run as the read-only role `SEC_HEALTH_ANALYST`; shows the answer table and the SQL. Needs each person's own token in `.streamlit/secrets.toml` (git-ignored); without it the page shows the setup steps and example questions |
 | Methodology | lineage, the score, data rules, the checks you can verify (hand-check, automated checks, Snowflake), watchlist and flag rules, definitions, coverage, limits |
 

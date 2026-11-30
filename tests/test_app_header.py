@@ -33,3 +33,31 @@ def test_place(city, state, region, want):
 ])
 def test_fiscal_year_end(mmdd, want):
     assert H.fiscal_year_end(mmdd) == want
+
+
+# ---- Ruby's 8-K summaries on filing rows (theme.summary_html)
+from collections import namedtuple  # noqa: E402
+
+import theme as T  # noqa: E402
+
+Row = namedtuple('Row', 'summary_text summary_status filing_link')
+
+
+def test_summary_is_labeled_ai_generated_with_sec_link():
+    h = T.summary_html(Row('Alpha disclosed a <cyber> incident.', 'summarized', 'https://www.sec.gov/x'))
+    assert 'AI-generated' in h and 'https://www.sec.gov/x' in h
+    assert '&lt;cyber&gt;' in h                       # filing text is escaped, never raw HTML
+
+
+def test_other_statuses_show_ruby_text_without_ai_label():
+    h = T.summary_html(Row('No summary available. This 8-K only attaches exhibits.', 'exhibits_only', 'l'))
+    assert 'No summary available' in h and 'AI-generated' not in h
+
+
+@pytest.mark.parametrize('row', [Row(None, None, 'l'), Row(float('nan'), None, None), Row('', 'summarized', None)])
+def test_no_summary_row_shows_nothing(row):
+    assert T.summary_html(row) == ''
+
+
+def test_old_extract_without_summary_columns_shows_nothing():
+    assert T.summary_html(namedtuple('Old', 'form filing_link')('8-K', 'l')) == ''

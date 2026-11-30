@@ -1,5 +1,5 @@
--- Claude over MCP: a Snowflake-managed MCP server that exposes ONE tool, Cortex Analyst on SEC_HEALTH_SV,
--- plus a read-only role for whoever connects (never ACCOUNTADMIN, never PUBLIC).
+-- Claude over MCP: a Snowflake-managed MCP server with two tools, Cortex Analyst on SEC_HEALTH_SV and a SQL runner
+-- (since 2026-11-30), plus a read-only role for whoever connects (never ACCOUNTADMIN, never PUBLIC).
 -- Shared item: Misa and Ellena (proposal). Run after 01-03.
 -- STATUS: RUN 2026-11-22 in account JAVQZEO/GF06439: role, grants and SEC_HEALTH_MCP created (SHOW MCP SERVERS lists
 -- it); the check in step 4 as SEC_HEALTH_ANALYST returned Chemicals and Allied Products 316 / 38 / 47.
@@ -18,8 +18,13 @@ GRANT SELECT ON ALL VIEWS IN SCHEMA SEC_HEALTH.MARTS TO ROLE SEC_HEALTH_ANALYST;
 GRANT SELECT ON SEMANTIC VIEW SEC_HEALTH.MARTS.SEC_HEALTH_SV TO ROLE SEC_HEALTH_ANALYST;
 GRANT DATABASE ROLE SNOWFLAKE.CORTEX_USER TO ROLE SEC_HEALTH_ANALYST;
 
--- 2. The MCP server. Only the Cortex Analyst tool: Claude asks in English, Snowflake writes read-only SQL
---    against the semantic view. No free-form SQL tool on purpose.
+-- 2. The MCP server. Two tools:
+--    sec-financial-health  Cortex Analyst: Claude asks in English, Snowflake writes SQL against the semantic view.
+--    run-sql               runs that SQL and returns the rows (added 2026-11-30: Ellena's test showed Cortex Analyst
+--                          only returns the query, so Claude could not show the numbers). It runs with the caller's
+--                          role, which for a token restricted to SEC_HEALTH_ANALYST means SELECT on the marts and the
+--                          semantic view only: no LAKE tables, no writes (the role has no other grants).
+--    CREATE OR REPLACE drops the server's grants, so the USAGE grant below is part of the same step.
 CREATE OR REPLACE MCP SERVER SEC_HEALTH.MARTS.SEC_HEALTH_MCP
   FROM SPECIFICATION $$
     tools:
@@ -27,7 +32,11 @@ CREATE OR REPLACE MCP SERVER SEC_HEALTH.MARTS.SEC_HEALTH_MCP
         type: "CORTEX_ANALYST_MESSAGE"
         identifier: "SEC_HEALTH.MARTS.SEC_HEALTH_SV"
         title: "SEC Financial Health (Group 5)"
-        description: "Answers questions about which US public companies are improving or declining financially and how they compare with industry peers, per calendar quarter (health score 0-100, bands, trend, pillars, TTM revenue, margins, growth, leverage). Data from SEC filings; provisional; not investment advice."
+        description: "Answers questions about which US public companies are improving or declining financially and how they compare with industry peers, per calendar quarter (health score 0-100, bands, trend, pillars, TTM revenue, margins, growth, leverage). Returns the SQL to run with run-sql. Data from SEC filings; provisional; not investment advice."
+      - name: "run-sql"
+        type: "SYSTEM_EXECUTE_SQL"
+        title: "Run read-only SQL on SEC_HEALTH.MARTS"
+        description: "Runs a SELECT on the SEC_HEALTH.MARTS views or the SEC_HEALTH_SV semantic view (for example the SQL that sec-financial-health returned) and returns the rows. Read-only role; keep results small (use LIMIT)."
   $$;
 
 GRANT USAGE ON MCP SERVER SEC_HEALTH.MARTS.SEC_HEALTH_MCP TO ROLE SEC_HEALTH_ANALYST;

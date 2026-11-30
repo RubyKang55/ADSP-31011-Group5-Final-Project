@@ -9,6 +9,8 @@ Reads:  gold/v1/dim_company, dim_industry
         silver_enriched/recent_filing_enriched   (Ruby's table, rebuilt every morning: event_category,
                                                   needs_attention, attention_recent; used as is)
         silver/edgar/recent_filing   (only if the enriched table is missing; then Ruby's rules are applied here)
+        silver_enriched/recent_filing_summary   (optional, plain Parquet: Ruby's AI summaries of 8-Ks, joined onto
+                                                  recent_filings by cik + accession_number)
         silver/edgar/submissions_extra/20261111/company   (optional: exchange and the other company-header fields
                                                            Ruby adds there: business city, state, region and
                                                            fiscal year end)
@@ -54,6 +56,8 @@ RECENT_DAYS = 90
 # company page). business_city is upper case; business_region is a readable state, province or country ("United
 # States" = state unknown); fiscal_year_end is MMDD. Website is not used: the SEC leaves it blank for every company.
 HEADER_COLS = ['exchanges', 'business_city', 'business_state', 'business_region', 'fiscal_year_end', 'entity_type']
+# Ruby's 8-K summary columns carried onto recent_filings (her email of 2026-11-29).
+SUMMARY_COLS = ['summary_status', 'summary_text', 'summary_created_at', 'summary_model']
 GROUPS = [('Financial problem', PROBLEM), ('Earnings results', ['2.02']), ('Leadership change', ['5.02']),
           ('Deals and agreements', ['1.01', '1.02', '2.01']),
           ('Financing and securities', ['2.03', '2.04', '3.02', '3.03']),
@@ -101,9 +105,10 @@ def build(spark, root, fmt, tables=None):
     """tables: tests only, {relative path: DataFrame} used instead of reading files (no file system needed)."""
     if tables is None:
         load = lambda p: spark.read.format(fmt).load(root + p)  # noqa: E731
+        load_parquet = lambda p: spark.read.parquet(root + p)  # noqa: E731
         exists = lambda p: path_exists(spark, root + p)  # noqa: E731
     else:
-        load = lambda p: tables[p]  # noqa: E731
+        load = load_parquet = lambda p: tables[p]  # noqa: E731
         exists = lambda p: p in tables  # noqa: E731
     dc, di = load('/gold/v1/dim_company'), load('/gold/v1/dim_industry')
     health = load('/platinum/v1/company_quarter_health')
@@ -171,6 +176,24 @@ def build(spark, root, fmt, tables=None):
                                  .select('cik', 'accession_number', 'form', 'filing_date', 'report_date', 'description',
                                          'filing_link', 'source', 'recent_rank', 'event_category', 'needs_attention',
                                          'attention_recent'))
+        # Ruby's 8-K summaries (added 2026-11-30): a plain Parquet folder written by her Cloud Run job summarize-8k,
+        # which Ellena's workflow runs before this step. One row per (cik, accession_number); summary_text is either
+        # the AI summary (summary_status = 'summarized') or her fixed "No summary available..." reason. Filings without
+        # a row (not summarized yet) keep NULLs, and the dashboard shows nothing for them.
+        summ_path = '/silver_enriched/recent_filing_summary'
+        if exists(summ_path):
+            summ = load_parquet(summ_path)
+            newest = Window.partitionBy('cik', 'accession_number').orderBy(F.desc('summary_created_at'))
+            summ = (summ.withColumn('_r', F.row_number().over(newest)).where('_r = 1')
+                    .select('cik', 'accession_number', *SUMMARY_COLS))
+            out['recent_filings'] = out['recent_filings'].join(summ, ['cik', 'accession_number'], 'left')
+            info['summaries_source'] = 'silver_enriched/recent_filing_summary (Ruby)'
+        else:
+            print('OPTIONAL INPUT recent_filing_summary: MISSING (no 8-K summaries on the dashboard)', flush=True)
+        for c in SUMMARY_COLS:
+            if c not in out['recent_filings'].columns:
+                out['recent_filings'] = out['recent_filings'].withColumn(
+                    c, F.lit(None).cast('timestamp' if c == 'summary_created_at' else 'string'))
         # Ruby's activity columns (added 2026-11-21): newest filing per company and an is_active flag. Optional, so
         # older copies of recent_filing still work.
         if {'company_last_filing_date', 'is_active'} <= set(rf.columns):
@@ -204,6 +227,12 @@ def checks(out, health_rows):
                        | (F.col('needs_attention') != (F.col('event_category') == 'Financial problem'))
                        | (F.col('attention_recent') & ~F.col('needs_attention'))).count()
         res.append(('recent_filings_flags_consistent', bad == 0, 'bad_rows=%d' % bad))
+        n_rf = rf.count()
+        res.append(('recent_filings_one_row_per_filing',
+                    rf.select('cik', 'accession_number').distinct().count() == n_rf, 'rows=%d' % n_rf))
+        print('INFO recent filings with an 8-K summary row: %d (summarized: %d)' % (
+            rf.where(F.col('summary_text').isNotNull()).count(), rf.where("summary_status = 'summarized'").count()),
+            flush=True)
         print('INFO recent filings flagged attention_recent: %d rows, %d companies' % (
             rf.where('attention_recent').count(), rf.where('attention_recent').select('cik').distinct().count()),
             flush=True)
@@ -240,7 +269,8 @@ def publish(spark, out, info, dest):
          .withColumn('recent_filing_built_at', F.lit(info.get('recent_filing_built_at')).cast('timestamp'))
          .withColumn('filings_enriched_at', F.lit(info.get('filings_enriched_at')).cast('timestamp'))
          .withColumn('filings_source', F.lit(info.get('filings_source')).cast('string'))
-         .withColumn('header_fields', F.lit(info.get('header_fields')).cast('string')))
+         .withColumn('header_fields', F.lit(info.get('header_fields')).cast('string'))
+         .withColumn('summaries_source', F.lit(info.get('summaries_source')).cast('string')))
     m.coalesce(1).write.mode('errorifexists').parquet(staging + '/_manifest')
     for name in [n for n, _ in manifest] + ['_manifest']:
         fs_t, target = _fs(spark, '%s/%s' % (dest, name))
@@ -278,7 +308,7 @@ def main():
     out, info = build(spark, root, a.format)
     health_rows = spark.read.format(a.format).load(root + '/platinum/v1/company_quarter_health').count()
     failed = checks(out, health_rows)
-    for k in ('recent_filing_built_at', 'filings_enriched_at', 'filings_source', 'header_fields'):
+    for k in ('recent_filing_built_at', 'filings_enriched_at', 'filings_source', 'header_fields', 'summaries_source'):
         if info.get(k):
             print('INFO %s: %s' % (k, info[k]), flush=True)
     if failed:
