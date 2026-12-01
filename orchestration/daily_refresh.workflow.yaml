@@ -1,4 +1,4 @@
-# Cloud Workflows: daily refresh chain (LIVE since 2026-11-22) - Ellena Ko, Group 5
+# Cloud Workflows: daily refresh chain (LIVE since 2026-11-22; 8-K summary step added 2026-11-29) - Ellena Ko, Group 5
 # Cloud Workflows: the DAILY refresh chain, run as one ordered pipeline instead of separate fixed clock times.
 #
 # Today (Ruby's Cloud Scheduler jobs, America/Chicago, Tue-Sat, from the repo on 2026-11-21):
@@ -11,9 +11,12 @@
 # collide with the next one (one Spark job at a time; this already failed once on 2026-11-19).
 #
 # This workflow (one scheduler job, e.g. 04:00):
-#   bronze_live -> silver_live -> silver_recent_filing -> silver_recent_filing_enriched -> serving_01_app_extract
-#   Each step starts only after the previous one SUCCEEDED (its checks passed). One Spark job at a time.
-#   Any failure stops the chain and writes a FAILED run record; success writes a SUCCEEDED record.
+#   bronze_live -> silver_live -> silver_recent_filing -> silver_recent_filing_enriched
+#     -> summarize-8k (Ruby's Cloud Run job, NOT Spark; non-fatal) -> serving_01_app_extract
+#   Each Spark step starts only after the previous one SUCCEEDED (its checks passed). One Spark job at a time.
+#   Any Spark failure stops the chain and writes a FAILED run record; success writes a SUCCEEDED record.
+#   summarize-8k is NON-FATAL: if it fails, the run log notes it and the chain goes on to serving_01, because the
+#   dashboard works without new summaries. Its settings (--apply, --max-new, 60-min limit) live on the Cloud Run job.
 #
 # The live poller (Cloud Run job live-poller, every 10 min) is NOT part of this: it uses no Spark and keeps running.
 #
@@ -21,6 +24,8 @@
 #   {"skip": ["serving_01_app_extract.py"]}  - leave steps out (Platinum v1 is published since 2026-11-21, so normally none).
 #   {"check_only": true}                     - SAFE TEST: each script only re-runs its checks on the existing tables
 #                                              (--check-only, or serving_01 without --write). Nothing is written.
+#                                              summarize-8k is left out of a safe test (it calls Claude and writes).
+#   {"skip": ["summarize-8k"]}               - run everything except the 8-K summaries.
 
 main:
   params: [input]
@@ -36,13 +41,16 @@ main:
           - check_only: '${default(map.get(input, "check_only"), false)}'
           # "check": arguments for the safe test mode (only re-runs each script's checks, writes nothing).
           # "check": null means the script has no check-only mode, so it is left out of a test run.
+          # "job": a Cloud Run job (not Spark) that is run as is and is NON-FATAL.
           - chain:
               - {"script": "bronze_live.py", "args": [], "check": ["--check-only"]}
               - {"script": "silver_live.py", "args": [], "check": ["--check-only"]}
               - {"script": "silver_recent_filing.py", "args": [], "check": ["--check-only"]}
               - {"script": "silver_recent_filing_enriched.py", "args": [], "check": ["--check-only"]}
+              - {"script": "summarize-8k", "job": "summarize-8k", "args": [], "check": null}
               - {"script": "serving_01_app_extract.py", "args": ["--write"], "check": []}
           - results: []
+          - job_state: ""
 
     - run_chain:
         try:
@@ -64,6 +72,39 @@ main:
                     - condition: ${check_only}
                       assign:
                         - step_args: ${step.check}
+              # Cloud Run job step (Ruby's 8-K summaries): start it, wait until it ends, never stop the chain.
+              - cloud_run_job:
+                  switch:
+                    - condition: ${"job" in step}
+                      steps:
+                        - job_try:
+                            try:
+                              steps:
+                                - run_job:
+                                    call: googleapis.run.v2.projects.locations.jobs.run
+                                    args:
+                                      name: '${"projects/" + project + "/locations/" + region + "/jobs/" + step.job}'
+                                      connector_params:
+                                        timeout: 4200
+                                - job_ok:
+                                    assign:
+                                      - job_state: "SUCCEEDED"
+                            except:
+                              as: job_err
+                              steps:
+                                - job_failed:
+                                    assign:
+                                      - job_state: '${"FAILED (non-fatal, chain continued): " + json.encode_to_string(job_err)}'
+                        - note_job:
+                            assign:
+                              - entry:
+                                  script: ${step.script}
+                                  state: ${job_state}
+                              - results: ${list.concat(results, entry)}
+              - job_done:
+                  switch:
+                    - condition: ${"job" in step}
+                      next: continue
               - wait_for_free_slot:
                   call: wait_until_no_batch_running
                   args:
@@ -263,13 +304,14 @@ run_spark_batch:
 # =====================================================================================
 # IN PLAIN WORDS
 # =====================================================================================
-# Every morning one alarm starts this list. It runs five jobs IN ORDER:
+# Every morning one alarm starts this list. It runs six jobs IN ORDER:
 #   1. load the live filings into Bronze        (Ruby's bronze_live.py)
 #   2. rebuild the live Silver tables           (Ruby's silver_live.py)
 #   3. rebuild the recent filings table         (Ruby's silver_recent_filing.py)
 #   4. add industry and event labels            (Ruby's silver_recent_filing_enriched.py)
-#   5. refresh the small files the dashboard reads (Misa's serving_01_app_extract.py)
-# A job starts only when the one before it finished AND passed its checks.
+#   5. write short Claude summaries of new 8-Ks (Ruby's summarize-8k job; if it fails, the list still goes on)
+#   6. refresh the small files the dashboard reads (Misa's serving_01_app_extract.py)
+# A job starts only when the one before it finished AND passed its checks (step 5 is the one exception).
 # Before each job it checks that no other Spark job is running (we can only run one at a time).
 # If anything fails, it stops and writes down what failed. If all pass, it writes down that too.
 # This replaces four separate alarms (4:00, 4:30, 4:50, 5:20) that don't know whether the one before worked,
