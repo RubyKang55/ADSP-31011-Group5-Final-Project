@@ -124,6 +124,9 @@ div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > div[data-testid="stV
   letter-spacing: 0.05em; color: %(blue)s; border: 1px solid %(blue)s; border-radius: 999px; padding: 0 6px;
   margin-right: 4px; background: %(surface)s; }
 .ai-sum a { font-weight: 600; }
+.live-tag { display: inline-block; font-size: 0.7rem; font-weight: 700; text-transform: uppercase;
+  letter-spacing: 0.05em; color: #ffffff; background: #00897b; border-radius: 999px; padding: 0 7px;
+  margin-left: 2px; vertical-align: 1px; }
 .banner { border: 1px solid #f1c21b; background: #fff7e0; color: %(ink)s; padding: 8px 14px; border-radius: 6px;
   font-size: 0.86rem; margin-bottom: 12px; }
 .footnote { color: %(muted)s; font-size: 0.78rem; border-top: 1px solid %(border)s; padding-top: 10px; margin-top: 28px; }
@@ -206,6 +209,22 @@ def _val(r, name):
     except (TypeError, ValueError):
         return None
     return v
+
+
+def short_label(text, n=80):
+    """Long 8-K item labels cut at about n characters (Ruby, 2026-12-01: Item 5.02 labels wrapped to 8+ lines); the
+    full text stays in the hover tooltip."""
+    s = '' if text is None or (isinstance(text, float) and math.isnan(text)) else str(text)
+    if len(s) <= n:
+        return escape(s)
+    cut = s[:n].rsplit(' ', 1)[0].rstrip(' ,;:') or s[:n]
+    return '<span title="%s">%s…</span>' % (escape(s), escape(cut))
+
+
+def live_badge(r):
+    """'Live' badge for filings that came from the live SEC poller (Ruby's source column), so the demo shows them."""
+    return (' <span class="live-tag" title="Picked up by the live SEC poller (checks the SEC feed every 10 minutes)">'
+            'Live</span>' if _val(r, 'source') == 'live' else '')
 
 
 def summary_html(r):

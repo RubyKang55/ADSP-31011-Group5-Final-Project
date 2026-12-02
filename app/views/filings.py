@@ -26,13 +26,16 @@ def render():
     default = data.keep('industry')
     code = c2.selectbox('Industry', options, format_func=names.get,
                         index=options.index(default) if default in options else 0, key='fl_industry')
-    window = c3.selectbox('Filed within', ['30 days', '90 days', '12 months', 'Any time'], index=1)
+    window = c3.selectbox('Filed within', ['Since yesterday', '7 days', '30 days', '90 days', '12 months', 'Any time'],
+                          index=3, help='"Since yesterday" = filed today or yesterday (SEC filing dates are days, not '
+                                        'times). The live poller checks the SEC feed every 10 minutes on weekdays, and '
+                                        'the dashboard picks up new filings each morning.')
     f = data.industry_filings(level, code, 5000)
     if f.empty:
         st.info('No filings for this industry.')
         return
     f['filing_date'] = pd.to_datetime(f['filing_date']).dt.date
-    days = {'30 days': 30, '90 days': 90, '12 months': 365}.get(window)
+    days = {'Since yesterday': 1, '7 days': 7, '30 days': 30, '90 days': 90, '12 months': 365}.get(window)
     today = dt.date.today()
     if days:
         f = f[f['filing_date'] >= today - dt.timedelta(days=days)]
@@ -54,6 +57,8 @@ def render():
         ('Event reports (8-K)', '{:,}'.format(int(f['form'].str.startswith('8-K').sum())), None),
         ('Need attention', '{:,}'.format(len(attention)),
          'financial-problem 8-K in the last 90 days'),
+        ('From the live poller', '{:,}'.format(int((f['source'] == 'live').sum()) if 'source' in f else 0),
+         'picked up from the SEC feed as filed'),
     ]), unsafe_allow_html=True)
     if f.empty:
         st.info('No filings in this window.')
@@ -69,10 +74,10 @@ def render():
             flag = ' ' + T.pill('Needs attention', T.STATUS['critical'], '!') if r.attention_recent else ''
             link = ('<a href="%s" target="_blank">%s</a>' % (escape(r.filing_link), escape(r.form))
                     if isinstance(r.filing_link, str) and r.filing_link else '<b>%s</b>' % escape(r.form))
-            html.append('<div class="filing"><span class="who">%s</span> · %s · %s%s<div>%s</div>%s'
+            html.append('<div class="filing"><span class="who">%s</span> · %s%s · %s%s<div>%s</div>%s'
                         '<div class="meta">Filed %s</div></div>' % (
-                            escape(str(r.display_name)), link, escape(str(r.event_category)), flag,
-                            escape(str(r.description or '')), T.summary_html(r), r.filing_date))
+                            escape(str(r.display_name)), link, T.live_badge(r), escape(str(r.event_category)), flag,
+                            T.short_label(r.description), T.summary_html(r), r.filing_date))
         st.markdown(''.join(html), unsafe_allow_html=True)
     st.markdown(T.section('All filings in the window'), unsafe_allow_html=True)
     f = f.copy()
@@ -80,12 +85,14 @@ def render():
         f['ai_summary'] = f['summary_text'].where(f.get('summary_status') == 'summarized')
     else:
         f['ai_summary'] = None
+    f['via'] = f['source'].map({'live': 'Live poller'}).fillna('EDGAR snapshot') if 'source' in f else None
     view = f.sort_values('filing_date', ascending=False)[
-        ['filing_date', 'display_name', 'ticker', 'form', 'event_category', 'attention_recent', 'description',
+        ['filing_date', 'display_name', 'ticker', 'form', 'via', 'event_category', 'attention_recent', 'description',
          'ai_summary', 'filing_link']]
     st.dataframe(view, hide_index=True, use_container_width=True, height=min(520, 38 + 35 * len(view)),
                  column_config={'filing_date': st.column_config.DateColumn('Filed'),
                                 'display_name': st.column_config.TextColumn('Company', width='medium'),
+                                'via': st.column_config.TextColumn('Source', width='small'),
                                 'attention_recent': st.column_config.CheckboxColumn('Attention'),
                                 'description': st.column_config.TextColumn('Description', width='large'),
                                 'ai_summary': st.column_config.TextColumn('Summary (AI-generated)', width='large'),

@@ -59,5 +59,22 @@ def test_no_summary_row_shows_nothing(row):
     assert T.summary_html(row) == ''
 
 
+def test_long_8k_labels_are_cut_with_full_text_on_hover():
+    long = '8-K: Item 5.02: Departure of Directors or Certain Officers; Election of Directors; Appointment of ' \
+           'Certain Officers; Compensatory Arrangements of Certain Officers'
+    h = T.short_label(long)
+    assert h.endswith('…</span>') and 'title="%s"' % long.replace("'", '&#x27;') in h
+    shown = h.split('">', 1)[1].rsplit('…', 1)[0]
+    assert len(shown) <= 80 and not shown.endswith(' ')
+    assert T.short_label('8-K: Item 2.02: Results') == '8-K: Item 2.02: Results'   # short labels unchanged
+    assert T.short_label(None) == '' and T.short_label('<b>') == '&lt;b&gt;'
+
+
+def test_live_badge_only_for_live_poller_rows():
+    R = namedtuple('R', 'source')
+    assert 'Live' in T.live_badge(R('live')) and T.live_badge(R('submissions')) == ''
+    assert T.live_badge(namedtuple('Old', 'form')('8-K')) == ''
+
+
 def test_old_extract_without_summary_columns_shows_nothing():
     assert T.summary_html(namedtuple('Old', 'form filing_link')('8-K', 'l')) == ''
