@@ -340,8 +340,9 @@ def _filings(cik):
             flag = ' ' + T.pill('Needs attention', T.STATUS['critical'], '!')
         link = ('<a href="%s" target="_blank">%s</a>' % (escape(r.filing_link), escape(r.form))
                 if isinstance(r.filing_link, str) and r.filing_link else '<b>%s</b>' % escape(r.form))
-        html.append('<div class="filing">%s · %s%s<div>%s</div>%s<div class="meta">%s</div></div>' % (
-            link, escape(str(r.event_category)), flag, escape(str(r.description or '')), T.summary_html(r),
+        html.append('<div class="filing">%s%s · %s%s<div>%s</div>%s<div class="meta">%s</div></div>' % (
+            link, T.live_badge(r), escape(str(r.event_category)), flag, T.short_label(r.description),
+            T.summary_html(r),
             'Filed %s' % when if when else ''))
     with st.container(border=True):
         st.markdown(''.join(html), unsafe_allow_html=True)
