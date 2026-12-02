@@ -231,7 +231,7 @@ declining: the same numbers the dashboard shows from the separate Dataproc extra
 
 ## 6b. Claude over MCP (`snowflake/04_mcp_server.sql`; shared item, Misa and Ellena)
 
-**Status (2026-11-22): server built and tested; the Claude client is not connected yet.**
+**Status (2026-12-02): Claude connects to Snowflake's hosted MCP server and gets the SQL, but the trial account blocks every tool that runs a query through it. For the demo, Claude uses a local MCP server instead (`mcp_local/`, below), which calls the same read-only procedure through Snowflake's SQL API. Built and unit-tested; the live test is pending (it needs Ellena's token).**
 
 | Step | Result |
 |---|---|
@@ -239,6 +239,8 @@ declining: the same numbers the dashboard shows from the separate Dataproc extra
 | Read-only role `SEC_HEALTH_ANALYST` | usage on `SEC_HEALTH_WH`, `SEC_HEALTH`, `SEC_HEALTH.MARTS`; select on the marts and the semantic view; `SNOWFLAKE.CORTEX_USER`. No access to `LAKE`, no write rights. Querying the semantic view as this role returned 316 scored / 38 improving / 47 declining (Chemicals, CY2025 Q4) |
 | MCP server `SEC_HEALTH.MARTS.SEC_HEALTH_MCP` | two tools: `sec-financial-health` (type `CORTEX_ANALYST_MESSAGE` on `SEC_HEALTH_SV`, writes the SQL) and, since 2026-11-30, `run-sql` (type `SYSTEM_EXECUTE_SQL`, runs it and returns the rows). Ellena's first test (2026-11-29) connected the Claude desktop app but only got the SQL back, so the runner was added. It runs with the caller's role, so a token restricted to `SEC_HEALTH_ANALYST` can only SELECT the marts and the semantic view (no `LAKE` tables, no writes). **But on our free trial account Snowflake refuses `run-sql` ("Access denied for trial accounts", Ellena 2026-11-30)**, so since 2026-12-01 there is a third tool, `run-query` (type `GENERIC`), backed by our procedure `SEC_HEALTH.MARTS.RUN_READONLY_QUERY` (`snowflake/06_mcp_query_tool.sql`): caller's rights, one SELECT only, at most 200 rows. Tested as the read-only role alone: the semantic-view question returns the dashboard's numbers, DELETE is refused, `LAKE` is not authorized. Not yet tested through MCP itself (Ellena tests with her token) |
 | Teammate user `ELLENA_KO` (`snowflake/05_team_user.sql`) | read-only (`SEC_HEALTH_ANALYST`), created 2026-11-29; she set her own password through a one-time link (no password typed or emailed). Network policy `SEC_HEALTH_PAT_POLICY` on her user only (2026-11-30), because Snowflake rejects access tokens from users without one ("Missing network policy") |
+| `run-query` through MCP (Ellena, 2026-12-02) | Claude connected and saw all three tools; `sec-financial-health` wrote the SQL correctly, but `run-query` also returned "Access denied for trial accounts", even for `SELECT CURRENT_USER()`. So the trial blocks any query-running tool on Snowflake's hosted MCP server, not just `run-sql`. The procedure itself works |
+| Local MCP server `mcp_local/sec_health_mcp.py` (2026-12-02) | runs on the presenter's laptop, with two tools: `ask_sec_financial_health` (Cortex Analyst REST API on `SEC_HEALTH_SV`, returns the SQL) and `run_query` (Snowflake SQL API: `CALL SEC_HEALTH.MARTS.RUN_READONLY_QUERY(?)` with the query bound as a parameter, as `SEC_HEALTH_ANALYST`). It is the same approach as the dashboard's Ask page and costs nothing extra. The token is read from a file and never printed. `--check` tests the connection with one tiny query. 18 unit tests, including a real MCP client over stdio. Setup steps and the Claude Desktop config are in `mcp_local/README.md`. Live test pending (Ellena's token) |
 
 **Connecting Claude (each person does this for themselves; never commit a token):**
 
@@ -329,7 +331,8 @@ Since 2026-11-27 it also has two serving-extract tests (Ruby's flags passed thro
 rules), which pass tables from memory instead of files. Result 2026-11-27 on a Windows laptop: 17 of 18 passed in one
 46-minute run; the remaining one stopped inside Spark's memory manager late in that run and passed when rerun with
 `-k serving` (2 passed). On a small laptop, run `-k "not serving"` and `-k serving` separately.
-`tests/test_app_cortex.py` (6 tests, no Spark) covers the dashboard's question box.
+`tests/test_app_cortex.py` (6 tests, no Spark) covers the dashboard's question box. `tests/test_mcp_local.py` (18 tests,
+no Spark, no Snowflake account) covers the local MCP server for the Claude demo.
 
 ## 9. How this part fits the daily workflow (orchestration is Ellena's part)
 
