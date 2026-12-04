@@ -211,6 +211,48 @@ class LocalStore:
             f.write(to_parquet_bytes(rows))
 
 
+def make_http(user_agent, wait_base=60, max_429=3, pause=0.5):
+    """The poller's SEC client, but patient: on HTTP 429 it waits 60 s, 120 s, 180 s (up to 3 times per run) before stopping.
+    The poller itself stops after one 30 s retry; that was not enough on 2026-12-03, when the nightly run stopped after 6 summaries."""
+    import urllib.error
+    import urllib.request
+    import live_poller as lp
+
+    class PatientHttp(lp.Http):
+        def __init__(self):
+            super().__init__(user_agent, pause=pause)
+            self.n429 = 0
+
+        def get(self, url, tries=3):
+            attempt = 0
+            while attempt < tries:
+                time.sleep(self.pause)
+                req = urllib.request.Request(url, headers={"User-Agent": self.ua, "Accept-Encoding": "identity"})
+                try:
+                    with urllib.request.urlopen(req, timeout=60) as r:
+                        return r.read()
+                except urllib.error.HTTPError as e:
+                    if e.code == 429 and self.n429 < max_429:
+                        self.n429 += 1
+                        print("  HTTP 429: waiting %ds, then retry %d of %d" % (wait_base * self.n429, self.n429, max_429), flush=True)
+                        time.sleep(wait_base * self.n429)
+                        continue
+                    if e.code in (403, 429):
+                        raise lp.Blocked("HTTP %d from the SEC for %s" % (e.code, url))
+                    if e.code == 404:
+                        return None
+                    err = "HTTP %d" % e.code
+                except Exception as e:  # network trouble: retry with back-off
+                    err = str(e)
+                wait = 2 ** (attempt + 1)
+                print("  retry in %ds (%s)" % (wait, err), flush=True)
+                time.sleep(wait)
+                attempt += 1
+            raise RuntimeError("giving up on " + url)
+
+    return PatientHttp()
+
+
 class GcsStore:
     """One Parquet file in the bucket. A write fails (and the run stops) if someone else changed the file since we read it."""
     def __init__(self, bucket, key):
@@ -292,8 +334,7 @@ def main(argv=None, http=None, client=None, store=None, today=None):
             email = os.environ.get("SEC_CONTACT_EMAIL")
             if not email:
                 sys.exit("Set SEC_CONTACT_EMAIL (it goes into the User-Agent the SEC requires)")
-            import live_poller as lp
-            http = lp.Http("SEC-financial-project %s" % email)
+            http = make_http("SEC-financial-project %s" % email)
     tin = tout = ok = bad = streak = 0
     for i, r in enumerate(todo):
         try:
