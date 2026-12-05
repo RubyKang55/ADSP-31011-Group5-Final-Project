@@ -1,6 +1,8 @@
-"""Checks the 8-K event category rule in code/silver_recent_filing_enriched.py (run: python tests/test_event_category.py)."""
+"""Checks the 8-K event category rule in code/silver_recent_filing_enriched.py (run: pytest tests/test_event_category.py)."""
 import os
 import sys
+
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "code"))
 from silver_recent_filing_enriched import categorize, CATEGORIES  # noqa: E402
@@ -17,12 +19,10 @@ CASES = [
     ("8-K", "", ("Details not available", False)),
     ("10-K", "", ("Annual report", False)),
 ]
-bad = 0
-for form, desc, want in CASES:
+
+
+@pytest.mark.parametrize("form, desc, want", CASES)
+def test_categorize(form, desc, want):
     got = categorize(form, desc)
-    if got != want:
-        bad += 1
-        print("FAIL", form, desc, "->", got, "expected", want)
+    assert got == want
     assert got[0] in CATEGORIES
-print("event category tests:", "all %d passed" % len(CASES) if not bad else "%d FAILED" % bad)
-sys.exit(1 if bad else 0)
