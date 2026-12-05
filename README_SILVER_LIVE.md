@@ -37,15 +37,19 @@ silver/edgar/recent_filing   ->  Misa's Gold layer / the dashboard
         |  Step 4 (silver_recent_filing_enriched.py)
         v
 silver_enriched/recent_filing_enriched   (industry, event category, attention flags; optional for Gold)
-        |  Step 5 (Misa's serving_01 extract)
+        |  Step 5 (summarize-8k, Cloud Run job, not Spark: Claude summaries of recent 8-Ks; added to the workflow 2026-12-01)
+        v
+silver_enriched/recent_filing_summary   (Parquet; a failure here does not stop the morning run)
+        |  Step 6 (Misa's serving_01 extract)
 ```
 
-All tables are Delta tables under `gs://sec-fin-lakehouse-g5-lake/lakehouse/`. The five steps are run in order by Ellena's
-workflow, started by Cloud Scheduler job `sec-daily-refresh-4am` (`0 4 * * 2-6`, America/Chicago, Tuesday to Saturday). Each
+All tables are Delta tables under `gs://sec-fin-lakehouse-g5-lake/lakehouse/` except the summary table, which is Parquet. The six
+steps are run in order by Ellena's workflow, started by Cloud Scheduler job `sec-daily-refresh-4am` (`0 4 * * 2-6`, America/Chicago, Tuesday to Saturday). Each
 step waits for the previous one, with a 90 s pause and a retry if the CPU quota is busy. The first unattended run (2026-11-24)
 took about 21 minutes, and Ellena reports that all scheduled runs Tuesday to Friday that week succeeded at about 31 minutes
-each (details in `README_ORCHESTRATION.md`), so the chain ends around 4:30 AM Chicago. Only one Spark batch fits the project's
-CPU quota, so nothing else should run between 4:00 and 5:00 AM Chicago.
+each (details in `README_ORCHESTRATION.md`). With the summary step added (2026-12-01, first run on 2026-12-02) Ellena expects the
+morning run to take about 45 minutes, so it ends around 4:45 AM Chicago, 15 minutes before the poller starts at 5:00 AM. Only one
+Spark batch fits the project's CPU quota, so nothing else should run between 4:00 and 5:00 AM Chicago.
 
 ## 3. The polling step (summary)
 
@@ -179,6 +183,13 @@ The enriched table has 136,891 rows, all four checks passed. `needs_attention` n
 has not been counted yet; the dashboard should show the flag only for recent filing dates, which is what `attention_recent` is
 for (added afterwards, tested on made-up data; the count from Dataproc follows).
 
+**Buyouts no longer flagged (2026-12-04).** Ellena Ko found that a company that is bought out stops trading and files the same
+delisting notice (3.01) as one in trouble, so buyouts were flagged as "Financial problem". An 8-K with 3.01 together with 2.01 or
+5.01 is now labelled **Acquisition completed** and is not flagged, unless the same filing also lists 1.03, 1.05 or 4.02. Rebuilt
+on Dataproc (batch `45d278c5…`): all five checks passed, 136,923 rows; Financial problem 3,609 rows (111 live), Acquisition
+completed 2,908; 210 rows (189 companies) flagged within 90 days. This is a simple rule on item numbers, not a judgement of the
+company. The dashboard's own copy of the rule is in `serving_01_app_extract.py` and has to match.
+
 ## 5c. Sample-row check (2026-11-21)
 
 `code/probe_sample_rows.py` (read-only, batch `02914b5e…`) printed real rows from all four tables. They looked right: live
@@ -217,8 +228,14 @@ can read the bucket and the two secrets it needs; the Claude key is Secret Manag
 - **Cost:** at the prices listed on Anthropic's page for Haiku 5.5 ($0.10 per million input tokens, $0.50 per million output tokens;
   checked by search, not against the bill), a 150-filing run is about $0.05 and the whole 30-day backlog (about 4,700 filings) about
   $1.70. The real cost is on the Anthropic Console's usage page.
-- **Not done yet:** the nightly run (to be a step before `serving_01` in Ellena's workflow, not allowed to fail the morning run),
-  and the join into Misa's `serving_01` extract and the dashboard display. Backlog runs are started by hand: `gcloud run jobs execute summarize-8k --region us-central1 --async`.
+- **Nightly run (2026-12-01):** Ellena added the job to the daily workflow between the enriched step and `serving_01` (PR #10): the
+  workflow waits for it, and a failure is logged without stopping the run. The job is set to `--apply --max-new 400` with a 60-minute
+  time limit, the workflow's service account `sec-fin-spark` can run it (role Cloud Run Jobs Executor on the job) and read its status
+  (Cloud Run Viewer on the project). Her test run first could not wait for the job until the viewer role was added. The first
+  unattended run with this step is the morning of 2026-12-02; its result is not known yet.
+- **Not done yet:** the join into Misa's `serving_01` extract and the dashboard display (Misa). The dashboard's SEC filings feed
+  therefore shows no summaries yet. Older filings in the 30-day window are summarized 400 a night after the newest; a backlog run by
+  hand is `gcloud run jobs execute summarize-8k --region us-central1 --async`.
 
 ## 6. How to run
 

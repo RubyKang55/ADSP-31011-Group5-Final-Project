@@ -6,6 +6,8 @@ numbers. It only adds three things to each row of silver/edgar/recent_filing so 
                   covers every company in the table, including those without FSDS data)
   event_category  one plain label per filing: "Annual report", "Quarterly report" for 10-K / 10-Q (and amendments); for an 8-K
                   the first matching group of its item numbers, in this order:
+                    Acquisition completed  3.01 together with 2.01 or 5.01 (a buyout also files a delisting notice) and none
+                                           of 1.03, 1.05, 4.02; added 2026-12-04, not flagged
                     Financial problem      1.03 bankruptcy, 1.05 cybersecurity incident, 3.01 delisting notice,
                                            4.02 earlier financials not reliable
                     Earnings results       2.02
@@ -45,6 +47,8 @@ Local test only: --root <folder> --format parquet
 Status: run on Dataproc 2026-11-20, all four checks passed (136,856 rows, 7,047 flagged, 5,606 rows without an industry).
 Rerun 2026-11-21 with the narrower flag (batch 4b9fbea1): 136,891 rows, all four checks passed, 6,493 flagged (39 live).
 Rerun with attention_recent (batch 865e3c03): 136,891 rows, all five checks passed, 235 rows (210 companies) flagged within 90 days.
+Rerun 2026-12-04 with the Acquisition completed category (batch 45d278c5): 136,923 rows, all five checks passed, Financial problem
+3,609 rows, Acquisition completed 2,908, 210 rows (189 companies) flagged within 90 days.
 Scheduled 2026-11-21 as Cloud Scheduler job live-recent-filing-enriched-daily (5:20 AM Chicago, Tuesday to Saturday).
 """
 import argparse
@@ -62,7 +66,7 @@ GROUPS = [("Financial problem", PROBLEM), ("Earnings results", {"2.02"}), ("Lead
           ("Deals and agreements", {"1.01", "1.02", "2.01"}), ("Financing and securities", {"2.03", "2.04", "3.02", "3.03"}),
           ("Governance", {"4.01", "5.01", "5.03", "5.04", "5.05", "5.06", "5.07", "5.08"}),
           ("Other disclosure", {"7.01", "8.01"})]
-CATEGORIES = ["Annual report", "Quarterly report", "Financial problem", "Earnings results", "Leadership change",
+CATEGORIES = ["Annual report", "Quarterly report", "Financial problem", "Acquisition completed", "Earnings results", "Leadership change",
               "Deals and agreements", "Financing and securities", "Governance", "Other disclosure", "Exhibits only",
               "Details not available"]
 ITEM = re.compile(r"Item (\d{1,2}\.\d{2})")
@@ -77,6 +81,12 @@ def categorize(form, description):
     codes = set(ITEM.findall(description or ""))
     if not codes:
         return ("Details not available", False)
+    # A company that was bought stops trading and files the same delisting notice (3.01) as one in trouble, but the same filing
+    # also lists 2.01 (acquisition completed) or 5.01 (change in control). Ellena Ko found this on 2026-12-04: 2,313 of the 3,986
+    # flagged 8-Ks were buyouts. So 3.01 together with 2.01 or 5.01 is labelled a completed acquisition and is not flagged.
+    # Other flagged items in the same filing (1.03 bankruptcy, 1.05, 4.02) still win, because a real problem should stay visible.
+    if "3.01" in codes and codes & {"2.01", "5.01"} and not codes & (PROBLEM - {"3.01"}):
+        return ("Acquisition completed", False)
     for name, members in GROUPS:
         if codes & members:
             return (name, name == "Financial problem")
