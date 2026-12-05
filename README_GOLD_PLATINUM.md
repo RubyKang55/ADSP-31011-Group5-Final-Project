@@ -234,7 +234,7 @@ declining: the same numbers the dashboard shows from the separate Dataproc extra
 
 ## 6b. Claude over MCP (`snowflake/04_mcp_server.sql`; shared item, Misa and Ellena)
 
-**Status (2026-12-02): Claude connects to Snowflake's hosted MCP server and gets the SQL, but the trial account blocks every tool that runs a query through it. For the demo, Claude uses a local MCP server instead (`mcp_local/`, below), which calls the same read-only procedure through Snowflake's SQL API. Built and unit-tested; the live test is pending (it needs Ellena's token).**
+**Status (2026-12-02): Claude connects to Snowflake's hosted MCP server and gets the SQL, but the trial account blocks every tool that runs a query through it. For the demo, Claude uses a local MCP server instead (`mcp_local/`, below), which calls the same read-only procedure through Snowflake's SQL API. Built and unit-tested; live test passed on 2026-12-02 (Ellena, with the read-only user): Claude called `ask_sec_financial_health` for the SQL, then `run_query` for the numbers, and the top row (Chemicals and Allied Products, 38 of 316 improving) matched the dashboard.**
 
 | Step | Result |
 |---|---|
@@ -243,7 +243,7 @@ declining: the same numbers the dashboard shows from the separate Dataproc extra
 | MCP server `SEC_HEALTH.MARTS.SEC_HEALTH_MCP` | two tools: `sec-financial-health` (type `CORTEX_ANALYST_MESSAGE` on `SEC_HEALTH_SV`, writes the SQL) and, since 2026-11-30, `run-sql` (type `SYSTEM_EXECUTE_SQL`, runs it and returns the rows). Ellena's first test (2026-11-29) connected the Claude desktop app but only got the SQL back, so the runner was added. It runs with the caller's role, so a token restricted to `SEC_HEALTH_ANALYST` can only SELECT the marts and the semantic view (no `LAKE` tables, no writes). **But on our free trial account Snowflake refuses `run-sql` ("Access denied for trial accounts", Ellena 2026-11-30)**, so since 2026-12-01 there is a third tool, `run-query` (type `GENERIC`), backed by our procedure `SEC_HEALTH.MARTS.RUN_READONLY_QUERY` (`snowflake/06_mcp_query_tool.sql`): caller's rights, one SELECT only, at most 200 rows. Tested as the read-only role alone: the semantic-view question returns the dashboard's numbers, DELETE is refused, `LAKE` is not authorized. Not yet tested through MCP itself (Ellena tests with her token) |
 | Teammate user `ELLENA_KO` (`snowflake/05_team_user.sql`) | read-only (`SEC_HEALTH_ANALYST`), created 2026-11-29; she set her own password through a one-time link (no password typed or emailed). Network policy `SEC_HEALTH_PAT_POLICY` on her user only (2026-11-30), because Snowflake rejects access tokens from users without one ("Missing network policy") |
 | `run-query` through MCP (Ellena, 2026-12-02) | Claude connected and saw all three tools; `sec-financial-health` wrote the SQL correctly, but `run-query` also returned "Access denied for trial accounts", even for `SELECT CURRENT_USER()`. So the trial blocks any query-running tool on Snowflake's hosted MCP server, not just `run-sql`. The procedure itself works |
-| Local MCP server `mcp_local/sec_health_mcp.py` (2026-12-02) | runs on the presenter's laptop, with two tools: `ask_sec_financial_health` (Cortex Analyst REST API on `SEC_HEALTH_SV`, returns the SQL) and `run_query` (Snowflake SQL API: `CALL SEC_HEALTH.MARTS.RUN_READONLY_QUERY(?)` with the query bound as a parameter, as `SEC_HEALTH_ANALYST`). It is the same approach as the dashboard's Ask page and costs nothing extra. The token is read from a file and never printed. `--check` tests the connection with one tiny query. 18 unit tests, including a real MCP client over stdio. Setup steps and the Claude Desktop config are in `mcp_local/README.md`. Live test pending (Ellena's token) |
+| Local MCP server `mcp_local/sec_health_mcp.py` (2026-12-02) | runs on the presenter's laptop, with two tools: `ask_sec_financial_health` (Cortex Analyst REST API on `SEC_HEALTH_SV`, returns the SQL) and `run_query` (Snowflake SQL API: `CALL SEC_HEALTH.MARTS.RUN_READONLY_QUERY(?)` with the query bound as a parameter, as `SEC_HEALTH_ANALYST`). It is the same approach as the dashboard's Ask page and costs nothing extra. The token is read from a file and never printed. `--check` tests the connection with one tiny query. 18 unit tests, including a real MCP client over stdio. Setup steps and the Claude Desktop config are in `mcp_local/README.md`. Live test passed 2026-12-02 (Ellena) |
 
 **Connecting Claude (each person does this for themselves; never commit a token):**
 
@@ -288,9 +288,8 @@ available…" reason in grey; filings without a row (not summarized yet) show no
 | Ask a question | plain-English questions answered by Snowflake Cortex Analyst on `SEC_HEALTH_SV` (the same semantic view Claude uses over MCP), run as the read-only role `SEC_HEALTH_ANALYST`; shows the answer table and the SQL. Needs each person's own token in `.streamlit/secrets.toml` (git-ignored); without it the page shows the setup steps and example questions |
 | Methodology | lineage, the score, data rules, the checks you can verify (hand-check, automated checks, Snowflake), watchlist and flag rules, definitions, coverage, limits |
 
-Not built (stretch ideas from Ruby's email, left for later): a Claude-written summary (the rule-based one above uses the
-same facts; Claude would need an API key stored as a secret) and the optional AI-generated company profile with web
-search.
+Claude-written 8-K summaries are live since 2026-12-01 (Ruby's `summarize-8k` step in the morning workflow, shown on the
+filings rows with an "AI-generated" label and the sec.gov link). Not built: an AI-generated company profile with web search.
 
 Every chart has a "View data" table. It reads the Parquet extract with DuckDB, so it runs on a laptop.
 `tests/test_app_cortex.py` tests the question box with a fake Snowflake (no token needed).
@@ -316,7 +315,9 @@ scripting), it runs as Cloud Run service `sec-dashboard` in `us-central1`, the s
 | Settings | 1 CPU, 2 GiB, 0 to 2 instances (scales to zero when idle, so no cost while unused), 20 users per instance, session affinity for Streamlit's websocket, 60-minute request timeout |
 
 The "Ask a question" page needs a Snowflake token; on Cloud Run that would be a Secret Manager secret in
-`us-central1` passed as `SNOWFLAKE_PAT` (not set up). Redeploy after changing the app: `powershell -File
+`us-central1` passed as `SNOWFLAKE_PAT`. The read-only service user `SEC_HEALTH_DASHBOARD` for this was created on 2026-12-05
+(`snowflake/09_dashboard_service_user.sql`); its token goes straight into Secret Manager (`sec-dashboard-snowflake-pat`),
+then the service is redeployed with it. Redeploy after changing the app: `powershell -File
 code\deploy_dashboard.ps1` (or `bash code/deploy_dashboard.sh`).
 
 The app shows a **Sample data** banner whenever it reads the fictional set; real data takes priority once
@@ -361,8 +362,9 @@ with `submit_batch` (a check-only run is enough) before the next morning.
 
 ## 10. Open items
 
-- Claude over MCP: the server and read-only role are done (section 6b). Still open: connect a Claude client with a
-  personal access token (or set up OAuth for Claude Desktop), and agree with Ellena who demos it.
-- Dashboard layout feedback from the group (Ruby's question: company-first or industry-first main page).
+- Claude over MCP: done. Snowflake's hosted MCP server writes the SQL, but the trial blocks query tools, so the demo uses
+  the local MCP server (`mcp_local/`; live test passed 2026-12-02; Ellena demos it).
+- Dashboard layout: industries first, as Ruby and Ellena proposed (2026-11-22); built 2026-11-27.
 - Check the SIC major-group names against the official list.
-- GitHub Actions (course requirement) is not built here; decide whether it sits with Ellena's workflow testing.
+- GitHub Actions: done (Ellena's CI runs every test file on each pull request that changes code).
+- Hosted Ask page: token for `SEC_HEALTH_DASHBOARD` into Secret Manager, then the access grant and redeploy (Ruby).
