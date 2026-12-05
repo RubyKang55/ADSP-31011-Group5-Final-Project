@@ -29,8 +29,9 @@ recent_filing was built, so the dashboard can show how fresh the filings are.
 Recent filings: each company's 3 newest 10-K / 10-Q / 8-K filings. The event category and both flags come straight
 from Ruby's silver_recent_filing_enriched.py (changed 2026-11-27; before, this script re-derived them with an older
 copy of her rules and a 365-day window). The dashboard flags a filing only when attention_recent is true: a
-"Financial problem" 8-K (items 1.03, 1.05, 3.01, 4.02) filed within Ruby's window (90 days by default).
-If the enriched table is missing, the same rules (copied from Ruby's script, 2026-11-27) are applied here.
+"Financial problem" 8-K (items 1.03, 1.05, 3.01, 4.02) filed within Ruby's window (90 days by default). Since
+2026-12-04 a buyout (3.01 with 2.01 or 5.01, and no 1.03 / 1.05 / 4.02) is "Acquisition completed" and not flagged.
+If the enriched table is missing, the same rules (copied from Ruby's script) are applied here.
 
 Checks: companies unique by cik; every health/financials cik is in companies; health rows = Platinum rows;
 recent filings at most 3 per company with ranks 1..k; needs_attention true exactly for "Financial problem";
@@ -51,6 +52,11 @@ from pyspark.sql import SparkSession, Window, functions as F
 VERSION = 'app_v1'
 # Fallback only: copied from Ruby's silver_recent_filing_enriched.py on 2026-11-27 (her table is the source of truth).
 PROBLEM = ['1.03', '1.05', '3.01', '4.02']
+# Buyout rule (Ellena found it, Ruby changed her script; emails of 2026-12-04): a bought-out company also files a
+# delisting notice (3.01), so 3.01 together with 2.01 (acquisition completed) or 5.01 (change in control) is
+# "Acquisition completed" and not flagged, unless the filing also lists 1.03, 1.05 or 4.02 (then still a problem).
+SEVERE = ['1.03', '1.05', '4.02']
+BUYOUT = ['2.01', '5.01']
 RECENT_DAYS = 90
 # Company-header fields from Ruby's company table (her email of 2026-11-28; any missing column is simply empty on the
 # company page). business_city is upper case; business_region is a readable state, province or country ("United
@@ -94,7 +100,10 @@ def event_category(form, description):
                    % description)
     expr = (F.when(form.isin('10-K', '10-K/A'), F.lit('Annual report'))
             .when(form.isin('10-Q', '10-Q/A'), F.lit('Quarterly report'))
-            .when(F.size(items) == 0, F.lit('Details not available')))
+            .when(F.size(items) == 0, F.lit('Details not available'))
+            .when(F.arrays_overlap(items, F.array(*[F.lit(c) for c in SEVERE])), F.lit('Financial problem'))
+            .when(F.array_contains(items, '3.01') & F.arrays_overlap(items, F.array(*[F.lit(c) for c in BUYOUT])),
+                  F.lit('Acquisition completed')))
     for name, codes in GROUPS:
         expr = expr.when(F.arrays_overlap(items, F.array(*[F.lit(c) for c in codes])), F.lit(name))
     return (expr.when((F.size(items) == 1) & (items[0] == '9.01'), F.lit('Exhibits only'))
