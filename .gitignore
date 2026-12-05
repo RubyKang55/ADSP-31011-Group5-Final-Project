@@ -1,3 +1,7 @@
 # Snowflake token for the "Ask a question" page: never commit it
 .streamlit/secrets.toml
 app/.streamlit/secrets.toml
+
+# Python bytecode (created when tests run locally)
+__pycache__/
+*.pyc
