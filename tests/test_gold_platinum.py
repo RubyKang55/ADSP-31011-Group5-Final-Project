@@ -387,3 +387,19 @@ def test_serving_fallback_follows_ruby_rules(spark, built, platinum):
     assert set(serving.HEADER_COLS) <= set(out['companies'].columns)  # header columns exist even without the table
     assert set(serving.SUMMARY_COLS) <= set(out['recent_filings'].columns)  # summary columns too, all empty
     assert out['recent_filings'].where('summary_text IS NOT NULL').count() == 0 and 'summaries_source' not in info
+
+
+@pytest.mark.parametrize('desc,want', [
+    ('8-K: Item 3.01: Notice of Delisting; Item 2.01: Completion of Acquisition', 'Acquisition completed'),
+    ('8-K: Item 3.01: Notice of Delisting; Item 5.01: Changes in Control of Registrant', 'Acquisition completed'),
+    ('8-K: Item 3.01: Notice of Delisting; Item 2.01: Completion of Acquisition; Item 1.03: Bankruptcy',
+     'Financial problem'),                                          # a real problem is never hidden by a buyout
+    ('8-K: Item 3.01: Notice of Delisting', 'Financial problem'),   # a delisting alone is still flagged
+    ('8-K: Item 2.01: Completion of Acquisition', 'Deals and agreements'),
+    ('8-K: Item 5.01: Changes in Control of Registrant', 'Governance'),
+])
+def test_fallback_buyout_rule(spark, desc, want):
+    """Buyout rule of 2026-12-04 (Ellena, Ruby): 3.01 with 2.01 or 5.01 is a completed acquisition, not a problem."""
+    df = spark.createDataFrame([('8-K', desc)], 'form string, description string')
+    got = df.select(serving.event_category(F.col('form'), 'description').alias('c')).first()['c']
+    assert got == want
