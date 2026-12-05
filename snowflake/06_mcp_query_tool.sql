@@ -9,7 +9,8 @@
 -- adds the user's other roles, which hid the LAKE check in a first try): the semantic-view query returned Chemicals
 -- and Allied Products 316 / 38 / 47 (same as the dashboard); a DELETE came back as {"error": "Only a single SELECT
 -- ..."}; SELECT on SEC_HEALTH.LAKE failed with "Schema 'SEC_HEALTH.LAKE' does not exist or not authorized".
--- Not yet tested through MCP itself (needs a teammate's token; Ellena tests it).
+-- Through MCP the trial blocks this tool too (Ellena, 2026-12-02: "Access denied for trial accounts"), so the
+-- demo calls the same procedure through Snowflake's SQL API from the local MCP server (mcp_local/; passed 2026-12-02).
 USE ROLE ACCOUNTADMIN;
 USE WAREHOUSE SEC_HEALTH_WH;
 
