@@ -88,3 +88,58 @@ Claude should call `ask_sec_financial_health`, then `run_query`. The top row sho
 ## Tests
 
 `python -m pytest tests/test_mcp_local.py -q`. The tests need no Snowflake account: HTTP calls go to a fake session. The last test starts this server over stdio with a real MCP client, lists the two tools, and checks that a DELETE is refused. That test is skipped when the `mcp` package is not installed.
+
+---
+
+# Recent 8-K filings server (`sec-8k-local`)
+
+Added 2026-12-04. A second local server, next to `sec-health-local`. The 8-K filings and their AI summaries are on the dashboard but not in Snowflake, so the Snowflake tools above cannot see them. This server reads one local file instead.
+
+| Tool | What it does |
+|---|---|
+| `search_8k_filings(company, keywords, event_category, since, flagged_only, limit)` | Recent 8-K filings, newest first, with the SEC item label, event category, needs-attention flag, AI summary and sec.gov link. `company` accepts a name, ticker or CIK |
+
+**Data.** `export_8k_jsonl.py` joins two inputs into `app/data/filings_8k.jsonl` (git-ignored):
+- the dashboard extract `app/data/app_v1/recent_filings` (each company's 3 newest 10-K, 10-Q and 8-K filings)
+- the 8-K summaries table `silver_enriched/recent_filing_summary/summaries.parquet`
+
+On 2026-12-04 this gave 26,800 8-Ks from 12,914 companies, 4,990 of them with an AI summary. 8-Ks filed before the summary job started (late November 2026) have the SEC item label and link but no summary.
+
+**Buyouts.** An 8-K with Item 3.01 (delisting) together with Item 2.01 (completed acquisition) or 5.01 (change in control) is labelled "Acquisition completed" and is not flagged, unless it also lists Item 1.03, 1.05 or 4.02. This is the same rule as `code/silver_recent_filing_enriched.py`.
+
+**Safety.** Read-only and local: no Snowflake, no token, no network access, no writes outside `app/data/`.
+
+## Setup
+
+1. **Get the inputs** (read-only copies from the bucket):
+   ```
+   gcloud storage cp -r gs://sec-fin-lakehouse-g5-lake/lakehouse/serving/app_v1 app/data/
+   gcloud storage cp gs://sec-fin-lakehouse-g5-lake/lakehouse/silver_enriched/recent_filing_summary/summaries.parquet app/data/
+   ```
+2. **Build the file** (needs pandas and pyarrow, for example the dashboard's environment):
+   ```
+   python mcp_local/export_8k_jsonl.py
+   SEC_8K_JSONL=app/data/filings_8k.jsonl python mcp_local/sec_8k_mcp.py --check
+   ```
+   The check prints `OK: rows=..., with_summary=..., companies=...`.
+3. **Add it to Claude Desktop**, under `mcpServers` next to `sec-health-local`, with full paths. The same Python as `sec-health-local` works:
+   ```json
+   "sec-8k-local": {
+     "command": "/full/path/to/python",
+     "args": ["/full/path/to/ADSP-31011-Group5-Final-Project/mcp_local/sec_8k_mcp.py"],
+     "env": {"SEC_8K_JSONL": "/full/path/to/ADSP-31011-Group5-Final-Project/app/data/filings_8k.jsonl"}
+   }
+   ```
+4. **Restart Claude Desktop.** To refresh the data later, repeat steps 1 and 2 and restart.
+
+## Smoke test
+
+Ask Claude, without naming the tool:
+
+> Which companies had a CEO leave recently?
+
+Claude should call `search_8k_filings` (category Leadership change) and list recent CEO changes with their sec.gov links.
+
+## Tests
+
+`python -m pytest tests/test_sec_8k_mcp.py -q`. Offline tests (no MCP package, Parquet or network needed) for the export join, the buyout rule, the company, keyword, category, date and flag filters, the result limit and the error messages.
