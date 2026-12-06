@@ -1,6 +1,6 @@
 # Orchestration: the daily workflow
 
-**Status: live.** One Cloud Scheduler alarm starts the Cloud Workflows workflow `sec-daily-refresh` at **4:00 AM Chicago, Tue–Sat**. It replaces four separate clock-time jobs, which are **paused** (not deleted). The workflow also runs the 8-K summary job (`summarize-8k`) before the dashboard extract.
+One Cloud Scheduler alarm starts the Cloud Workflows workflow `sec-daily-refresh` at **4:00 AM Chicago, Tue–Sat**. It replaces four separate clock-time jobs, which are **paused** (not deleted). The workflow also runs the 8-K summary job (`summarize-8k`) before the dashboard extract.
 
 ## 1. What it does
 
