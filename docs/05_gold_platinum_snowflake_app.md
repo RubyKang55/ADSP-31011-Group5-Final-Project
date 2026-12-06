@@ -7,7 +7,7 @@ bucket, PySpark on Dataproc Serverless through `code/submit_batch.sh`, a read-on
 behind an explicit flag plus a scope confirmation, never overwriting a published path, and hard checks that stop the
 job before anything is written.
 
-> **Status:** Gold v1, Platinum v1 and the dashboard extract are **published with every check passing** (results in section 5a). The dashboard extract is the last step of the daily workflow (section 9), so the dashboard's SEC filings stay one day fresh. **Snowflake is set up** (section 6): 12 zero-copy tables whose counts equal Dataproc, 4 marts and the semantic view. **Pilot hand-check against sec.gov:** 25 of 25 companies, 75 of 75 values match (section 5a). **Claude over MCP** works through local MCP servers (section 6b). The **dashboard** opens on industries, with a watchlist, a trust panel, industry trends and a question box (section 7).
+> **Overview:** Gold v1, Platinum v1 and the dashboard extract are **published with every check passing** (results in section 5a). The dashboard extract is the last step of the daily workflow (section 9), so the dashboard's SEC filings stay one day fresh. **Snowflake is set up** (section 6): 12 zero-copy tables whose counts equal Dataproc, 4 marts and the semantic view. **Pilot hand-check against sec.gov:** 25 of 25 companies, 75 of 75 values match (section 5a). **Claude over MCP** works through local MCP servers (section 6b). The **dashboard** opens on industries, with a watchlist, a trust panel, industry trends and a question box (section 7).
 
 ## 1. What this part answers
 
@@ -48,7 +48,7 @@ slides): the Gold star schema with keys and grain, the Platinum tables, the Snow
 published table with its primary key, foreign keys and row count.
 
 OLTP → OLAP: The normalized, long Silver table becomes a dimensional model with surrogate keys and SCD2 company
-history, as the professor's deck asks.
+history.
 
 | Table | Grain | Key columns | Built from |
 |---|---|---|---|
@@ -111,7 +111,7 @@ metrics = Gold metrics; every dimension key unique; fact rows, publishable rows,
 is a current Gold company; TTM always from 4 quarters; no ratio from a bad denominator; percentiles in [0, 1] and
 scores in [0, 100]; health needs ≥ 3 pillars; band matches score; allowed labels only; peer_rank rows = non-null
 ratios; benchmark quantiles ordered. The job also prints a **pilot hand-check list** (SIC 7372, largest 25 companies,
-with the source accession) to compare against sec.gov, which is the "20–50 pilot companies hand-checked" requirement.
+with the source accession) to compare against sec.gov.
 
 ## 5. How to run (Cloud Shell or any machine with gcloud; one Spark batch at a time)
 
@@ -197,11 +197,11 @@ same as in the original 10-Q.
 | `01_delta_direct_setup.sql` | XSMALL warehouse (auto-suspend 60 s), external volume on the bucket (read only), Delta catalog integration, one Iceberg table per Gold/Platinum table (**zero copy**), and row-count / per-metric-sum checks against the Spark numbers |
 | `02_marts.sql` | views `MART_COMPANY`, `MART_COMPANY_QUARTER_HEALTH`, `MART_FINANCIAL_FACT` (with provenance and sec.gov links), `MART_INDUSTRY_BENCHMARK`, plus row checks |
 | `03_semantic_view.sql` | semantic view `SEC_HEALTH_SV` with one definition per metric, synonyms and comments, for Cortex Analyst and Claude over MCP |
-| `07_showcase_queries.sql` | four showcase queries on Gold and Platinum, which the professor asked for (at least 5 for the group). Q1: industry scoreboard (conditional aggregation, MEDIAN, RANK over aggregates). Q2: watchlist (LAG, gaps and islands, MIN_BY/MAX_BY, SCD2 current join). Q3: data profile of the Gold fact (star joins, GROUP BY ROLLUP). Q4: point-in-time SCD2 join (industry at filing vs today). Run in Snowflake on 2026-12-02, with results recorded under each query. Q2 returns 217 companies, the same as the dashboard's Watchlist (built separately in DuckDB). Q3's grand total equals the Gold row and publishable counts. Q4 finds 2,116 companies and 136,804 publishable values (6.6%) filed under an older industry. Q1 and Q2 are shown with their results in the deck |
+| `07_showcase_queries.sql` | four showcase queries on Gold and Platinum. Q1: industry scoreboard (conditional aggregation, MEDIAN, RANK over aggregates). Q2: watchlist (LAG, gaps and islands, MIN_BY/MAX_BY, SCD2 current join). Q3: data profile of the Gold fact (star joins, GROUP BY ROLLUP). Q4: point-in-time SCD2 join (industry at filing vs today). Run in Snowflake on 2026-12-02, with results recorded under each query. Q2 returns 217 companies, the same as the dashboard's Watchlist (built separately in DuckDB). Q3's grand total equals the Gold row and publishable counts. Q4 finds 2,116 companies and 136,804 publishable values (6.6%) filed under an older industry. Q1 and Q2 are shown with their results in the deck |
 | `08_cortex_search_trial_test.sql` | Does Cortex Search work on the trial account for the Notes text? A test on 5 made-up sample notes showed it does **not**: creating the service fails with "AI function EMBED_TEXT_768 is not available for trial accounts" (EMBED_TEXT_1024 with the other embedding model). Plain keyword search with `SEARCH()` works on the trial. A Notes tool for Claude could therefore use keyword search through `mcp_local/` at no extra cost; Cortex Search would need a paid account. The test objects were dropped |
 | `09_dashboard_service_user.sql` | Read-only **service** user `SEC_HEALTH_DASHBOARD` for the hosted dashboard's Ask page, which showed "Not connected" on Cloud Run. It has no password and no login (TYPE = SERVICE), only the read-only role `SEC_HEALTH_ANALYST`, and the PAT network policy. Still to do: create the token and put it straight into Secret Manager (`sec-dashboard-snowflake-pat`, us-central1), grant the dashboard's service account access to it, and redeploy with `SNOWFLAKE_PAT` and `SNOWFLAKE_ACCOUNT_URL` (steps in the script) |
 
-**Status: done.** Account org `JAVQZEO`, account `GF06439`, region `GCP_US_CENTRAL1` (same as the bucket,
+Account org `JAVQZEO`, account `GF06439`, region `GCP_US_CENTRAL1` (same as the bucket,
 so no transfer cost). Snowflake's GCS service account has read-only access to the bucket (`objectViewer`, `legacyBucketReader`); `SYSTEM$VERIFY_EXTERNAL_VOLUME` returned success.
 
 | Object | Result |
@@ -222,7 +222,7 @@ declining: the same numbers the dashboard shows from the separate Dataproc extra
 
 ## 6b. Claude over MCP (`snowflake/04_mcp_server.sql`)
 
-**Status: Claude connects to Snowflake's hosted MCP server and gets the SQL, but the trial account blocks every tool that runs a query through it. For the demo, Claude uses a local MCP server instead (`mcp_local/`, below), which calls the same read-only procedure through Snowflake's SQL API. Built and unit-tested; live test passed (with the read-only user): Claude called `ask_sec_financial_health` for the SQL, then `run_query` for the numbers, and the top row (Chemicals and Allied Products, 38 of 316 improving) matched the dashboard.**
+Claude connects to Snowflake's hosted MCP server and gets the SQL, but the trial account blocks every tool that runs a query through it. For the demo, Claude uses a local MCP server instead (`mcp_local/`, below), which calls the same read-only procedure through Snowflake's SQL API. Built and unit-tested; live test passed (with the read-only user): Claude called `ask_sec_financial_health` for the SQL, then `run_query` for the numbers, and the top row (Chemicals and Allied Products, 38 of 316 improving) matched the dashboard.
 
 | Step | Result |
 |---|---|
@@ -241,7 +241,7 @@ declining: the same numbers the dashboard shows from the separate Dataproc extra
 2. Endpoint: `https://JAVQZEO-GF06439.snowflakecomputing.com/api/v2/databases/SEC_HEALTH/schemas/MARTS/mcp-servers/SEC_HEALTH_MCP`
 3. Claude Code: `claude mcp add --transport http sec-health <endpoint> --header "Authorization: Bearer <token>"`.
    Claude Desktop / claude.ai custom connectors use OAuth instead, which needs a Snowflake OAuth security
-   integration (an account admin creates it; not done).
+   integration (an account admin would create it).
 4. Test question: "Which industry groups had the most companies improving in CY2025 Q4?" (expect Chemicals and
    Allied Products, 38).
 
@@ -289,8 +289,7 @@ streamlit run app/streamlit_app.py
 
 ### 7a. Hosted dashboard (Cloud Run)
 
-So the dashboard is not only on a laptop (the brief asks for "Deployment of reports and dashboards", Docker and gcloud
-scripting), it runs as Cloud Run service `sec-dashboard` in `us-central1`, the same service type as the live poller.
+The dashboard runs as Cloud Run service `sec-dashboard` in `us-central1`, the same service type as the live poller.
 
 | Piece | What it does |
 |---|---|
