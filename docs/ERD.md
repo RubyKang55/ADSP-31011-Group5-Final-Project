@@ -1,6 +1,6 @@
 # Data model: ERD and schema snapshot (Gold, Platinum, Snowflake)
 
-Misa's part of the submission's "relational modeling artifacts including EER diagrams and schema snapshots".
+The submission's "relational modeling artifacts including EER diagrams and schema snapshots".
 Column names and keys are taken from `code/gold_01_build_star_schema.py` and `code/platinum_01_financial_health.py`
 (the code that wrote the published v1 tables); row counts are the Dataproc POST-WRITE counts, which Snowflake
 matched exactly (README_GOLD_PLATINUM.md sections 5a and 6). GitHub renders the diagrams below; `docs/erd.html`
@@ -10,9 +10,9 @@ shows the same diagrams full-screen for slides or printing.
 
 ```mermaid
 flowchart LR
-    S["Silver Enriched (Gain)<br/>final_silver_enriched_v1<br/>one row per company, fiscal quarter, metric<br/>+ company_history_scd2_v1, filing links"]
-    G["Gold v1 (Misa)<br/>star schema: 1 fact + 6 dimensions<br/>surrogate keys, SCD2 company"]
-    P["Platinum v1 (Misa)<br/>TTM financials, 14 ratios,<br/>peer percentiles, health score"]
+    S["Silver Enriched<br/>final_silver_enriched_v1<br/>one row per company, fiscal quarter, metric<br/>+ company_history_scd2_v1, filing links"]
+    G["Gold v1<br/>star schema: 1 fact + 6 dimensions<br/>surrogate keys, SCD2 company"]
+    P["Platinum v1<br/>TTM financials, 14 ratios,<br/>peer percentiles, health score"]
     X["serving/app_v1<br/>small Parquet extract"]
     D["Streamlit dashboard<br/>(Cloud Run, UChicago sign-in)"]
     SF["Snowflake (zero copy)<br/>12 Iceberg tables -> 4 marts<br/>-> semantic view SEC_HEALTH_SV"]
@@ -31,7 +31,7 @@ filed. Platinum adds derived, analysis-ready tables (wide, one row per company a
 ## 2. Gold v1 star schema
 
 Grain of the fact: **one row per company (cik), fiscal year, fiscal quarter and metric** (8 metrics), exactly the
-grain of Gain's Silver Enriched table, so no value is lost or duplicated (checked: 2,368,173 rows in both).
+grain of the Silver Enriched table, so no value is lost or duplicated (checked: 2,368,173 rows in both).
 Surrogate keys are deterministic 64-bit xxhash64 hashes of the natural key (same keys on every rebuild).
 `-1` means "unknown": `dim_industry` has a real `-1` row ("Unclassified", SIC `0000`); in the fact,
 `period_end_date_sk = -1` marks a period end outside 2000-2027 (counted by a check), and `company_sk` is never `-1`
