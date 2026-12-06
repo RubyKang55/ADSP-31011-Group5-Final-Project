@@ -2,7 +2,7 @@
 
 Every Spark job checks its output before writing and exits with an error if a check fails. This page collects the exploratory data analysis on Bronze, the Notes EDA, and the data quirks that later layers handle. Layer-specific checks are on each layer's page; the hand check against sec.gov (75 of 75 values) is in [05_gold_platinum_snowflake_app.md](05_gold_platinum_snowflake_app.md), section 5a.
 
-## 1. Bronze EDA results (slide 9), full history 2009-2026
+## 1. Bronze EDA results, full history 2009-2026
 
 Run 2026-11-11 with `code/eda_bronze.py`. One Spark query per question over all of Bronze. CSVs are in `gs://sec-fin-lakehouse-g5-lake/eda/`.
 
@@ -15,7 +15,7 @@ Run 2026-11-11 with `code/eda_bronze.py`. One Spark query per question over all 
 | Share of filings later amended | 15,125 of 440,233 filings superseded (`prevrpt = 1`) = **3.44%**. 26,009 filings are amendment forms (/A) = 5.91% | Numbers change after filing for a small but real share of filings |
 | Balance sheet identity: Assets vs LiabilitiesAndStockholdersEquity within 1% | 849,954 of 850,556 balance sheets pass = **99.93%** (602 fail) | Bronze data is internally consistent. This is a simple version. The full Assets = Liabilities + Equity check belongs in Silver |
 
-Notes: the duplicate and balance-sheet queries use consolidated facts only (`coreg` empty and no `segments`). Not yet answered: revenue found for each pilot company and quarter, and companyfacts vs NUM for the same accession.
+Notes: the duplicate and balance-sheet queries use consolidated facts only (`coreg` empty and no `segments`).
 
 
 ## 2. Notes EDA results (run 2026-11-13, `code/eda_notes.py`; CSVs in `gs://sec-fin-lakehouse-g5-lake/eda_notes/`)
