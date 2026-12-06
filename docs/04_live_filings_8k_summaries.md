@@ -161,5 +161,3 @@ Run Spark jobs one after another, never together, and never between 4:00 and 5:3
 - **Old schedule:** the four earlier fixed-time jobs (`live-bronze-daily`, `live-silver-daily`, `live-recent-filing-daily`, `live-recent-filing-enriched-daily`) are paused, not deleted, and can be resumed if the workflow is switched off. Off switch for the workflow: `gcloud scheduler jobs pause sec-daily-refresh-4am --location=us-central1`.
 - **SEC rate limit:** about 1% of poller runs stop on HTTP 429, and the next run recovers; no filings have been lost in the checks so far.
 - **Companies with neither a name nor a ticker** show only the CIK; the dashboard uses `has_financial_data` to list only companies with a health score.
-
-Run history with dates and batch IDs: [project_log.md](project_log.md).
