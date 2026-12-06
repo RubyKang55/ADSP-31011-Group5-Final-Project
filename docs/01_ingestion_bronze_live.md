@@ -132,14 +132,10 @@ EDA on Bronze, data quirks and the Notes EDA are in [data_quality_and_eda.md](da
 
 **Limits and unverified.** The feed holds only the latest 200 items, so a long gap, or a very busy filing day with a slower poll, could miss filings. A catch-up from the SEC daily index is not built or verified. Cost of the scheduled version is not measured: Billing must be checked (estimate: Cloud Run and Scheduler inside the free tier, which is unverified). If cost is a concern, switching to hourly cuts runs by about 6 times. **Daily Spark load (scheduled 2026-11-18).** Cloud Scheduler job `live-bronze-daily` (`0 4 * * 2-6`, America/Chicago) posts a Dataproc Serverless batch for `gs://sec-fin-lakehouse-g5-lake/code/bronze_live.py` through the Dataproc batches API, using service account `sec-scheduler` (granted `dataproc.editor` on the project and `serviceAccountUser` on `sec-fin-spark`). The first test right after granting failed with PERMISSION_DENIED (code 7), most likely because new permissions take a few minutes to apply; a retry about 12 minutes later worked and the batch `18ee5025-6ee9-4d7c-94e8-18d83c0f73f0` finished with all checks passed (46 ready filings, 47 zips). The batch runs the copy of `bronze_live.py` in the bucket, which `submit_batch.sh` overwrites, so rerun `bash submit_batch.sh bronze_live.py` after editing it. Since 2026-11-24 this job is paused and the same step runs inside the morning workflow (`sec-daily-refresh-4am`); to stop the morning run, pause that job instead. Known race: `bronze_live.py` now reads the manifest once and uses that snapshot, but a zip that the poller lands just after the snapshot, before it rewrites the manifest, would show as a stray zip. The 4 AM run is outside the poller's hours (5 AM to 9 PM), so it is safe; a manual run during the day could hit it, and then a rerun fixes it.
 
-
-Run history (first runs, rate-limit incidents, batch IDs): [project_log.md](project_log.md).
-
 ## 5. References
 
 - [SEC Financial Statement Data Sets](https://www.sec.gov/data-research/sec-markets-data/financial-statement-data-sets) and its [field documentation](https://www.sec.gov/files/financial-statement-data-sets.pdf)
 - [SEC EDGAR APIs](https://www.sec.gov/search-filings/edgar-application-programming-interfaces)
 - [SEC: Accessing EDGAR Data (fair access)](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data)
 - [Snowflake Public Data (Free)](https://app.snowflake.com/marketplace/listing/GZTSZ290BV255/snowflake-public-data-products-snowflake-public-data-free)
-- Professor's deck: *ADSP31011_Group5_SEC_Architecture_and_EDA.pptx*
 
