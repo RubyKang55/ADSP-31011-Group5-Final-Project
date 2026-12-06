@@ -1,4 +1,4 @@
-"""Ask a question in plain English (Ruby's idea): Snowflake Cortex Analyst answers from the semantic view
+"""Ask a question in plain English: Snowflake Cortex Analyst answers from the semantic view
 SEC_HEALTH_SV, the same definitions Claude uses through the MCP server SEC_HEALTH_MCP."""
 from html import escape
 
