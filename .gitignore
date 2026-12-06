@@ -5,3 +5,6 @@ app/.streamlit/secrets.toml
 # Python bytecode (created when tests run locally)
 __pycache__/
 *.pyc
+
+# Local MCP data downloaded for Claude Desktop (never commit)
+mcp_local/data/

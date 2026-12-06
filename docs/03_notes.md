@@ -1,8 +1,8 @@
-# SEC Financial Health Pipeline — Notes Silver & Silver Enriched
+# Notes: Silver and Silver Enriched
 
 **Project:** ADSP 31011, Group 5 — SEC Financial Health Monitoring Pipeline  
 **Platform:** Google Cloud Storage (GCS), Dataproc Serverless, PySpark, Delta Lake  
-**Published snapshot status (December 1, 2026):** Notes Silver historical Delta tables complete; Notes **Text-derived Silver Enriched Documents and Chunks** created and post-write QA passed.  
+**Snapshot:** Notes Silver historical Delta tables complete; Notes **Text-derived Silver Enriched Documents and Chunks** created and post-write QA passed.  
 **Scope:** SEC Financial Statement and Notes (FSN/Notes) bulk datasets. The Notes Silver Enriched output here is a **disclosure-retrieval dataset**, not the separate FSDS Silver Enriched quarterly-financial-metrics layer or a deployed MCP service.
 
 ## 1. Purpose
@@ -231,7 +231,7 @@ The cleaned 04–07 scripts **do not require any Notes `*_pilot_2025q3` Delta ta
 
 ## 9. Notes Silver → Silver Enriched: purpose, inputs, and scope
 
-The **Notes Silver Enriched** build creates two searchable, source-traceable Delta datasets from **Notes Silver Text**. This is the upstream data-engineering handoff to the teammate implementing MCP retrieval; the builder does **not** run an MCP server or create embeddings/vector indexes.
+The **Notes Silver Enriched** build creates two searchable, source-traceable Delta datasets from **Notes Silver Text**. It is the input for MCP retrieval; the builder does **not** run an MCP server or create embeddings/vector indexes.
 
 | Component | Input / output | Meaning |
 | --- | --- | --- |
@@ -279,7 +279,7 @@ SEC Notes Bronze: notes_sub / notes_txt / notes_num / notes_tag / notes_dim
              Notes Silver Enriched chunks (Delta)
                           41,513,181
                               |
-                   MCP retrieval teammate
+                   MCP retrieval layer
              (indexing/ranking/service not in scope)
 ```
 
@@ -411,37 +411,21 @@ joined = (chunks.alias('c')
 - **Dates:** do not derive precise filing chronology from a NULL `filing_date`; 237 Documents are labeled `MISSING_IN_SILVER_NOT_INFERRED`. Do not replace `source_period` with a fiscal-quarter label.
 - **Citations:** `source_sec_filing_url` is a SEC filing archive **directory**; it is not a confirmed HTML paragraph or table-cell link. A consuming application must not claim paragraph-level verification.
 - **Amendments:** `10-K/A` and `10-Q/A` are **outside the selected Enriched scope**. They remain in Silver. Published Documents contain conservative, non-supersession statuses, not a verified amendment relationship graph or precedence ranking.
-- **Search relevance:** existence of debt/revenue-related Tag matches is not evidence of correct end-to-end ranking. For example, an investment in another entity's debt securities is **not** necessarily the company's own borrowing. Search/ranking acceptance belongs to the MCP teammate.
+- **Search relevance:** existence of debt/revenue-related Tag matches is not evidence of correct end-to-end ranking. For example, an investment in another entity's debt securities is **not** necessarily the company's own borrowing. Search and ranking quality is the responsibility of the retrieval layer.
 - **No generated financial explanations:** a disclosure may supply evidence, but explanations of why a metric changed require corroboration. Numeric/ratio/quarter calculations should use separately verified financial-metric data.
 - **No live refresh:** this is a frozen initial historical snapshot, not an auto-updating CDC or polling pipeline.
 
-## 14. GitHub repository handoff: production code vs. audit evidence
+## 14. Proof of concept: Notes search with Claude (Amazon)
 
-Recommended final repository structure:
+A local MCP server, `mcp_local/notes_local_mcp_v2.py`, lets Claude Desktop search the Notes Silver Enriched chunks for one company and cite each filing. It is a proof of concept for extending the Notes data to Claude.
 
-```text
-code/
-  silver_04_build_notes_filings.py
-  silver_05_build_notes_text.py
-  silver_06_build_notes_numeric_init.py
-  silver_07_build_notes_numeric.py
-  enriched_10_notes_mcp_build.py
+| Item | Value |
+|---|---|
+| Company | Amazon.com, Inc. (CIK 0001018724) |
+| Snapshot | 2009–2026; 70 filings (17 Forms 10-K and 53 Forms 10-Q) |
+| Corpus | 7,280 Notes chunks, exported to a local JSONL file |
+| Tool | `search_sec_notes`: lexical (BM25-style) ranking with filing-type, year/date and sort filters; not embedding-based |
 
-docs/
-  README_NOTES.md
+**Limits:** one company; a static snapshot, not live data; lexical search can miss synonyms or context spread across chunks; SEC links point to the filing archive, so important figures should be checked in the filing. Extending the export to all companies is a next step.
 
-audit/                         # optional: retain for evidence, not scheduled production
-  notes_mcp_full_history_composite_identity_audit.py
-  notes_mcp_final_integrated_preflight.py
-  notes_mcp_provenance_failure_diagnostic.py
-```
-
-The four numbered scripts are **Bronze → Silver**; the `enriched_10_notes_mcp_build.py` script is **Silver Text → Silver Enriched Documents/Chunks**. Avoid uploading superseded build v1 and exploratory preflights as active production scripts. Keep their logs/archive separately if an audit trail is needed. Source tables are already populated: publishing this code is a handoff/documentation step, **not authorization to re-run**.
-
-### Handoff checklist
-
-- Share both Enriched Delta root paths and this README with the MCP teammate.
-- Confirm downstream runtime has **Delta Lake-compatible read permissions** for both tables.
-- Use `document_id` for joins, and `chunk_id` for per-chunk identity; never use source ZIP release labels as fiscal quarters.
-- Convey the 237 missing filing dates, directory-level SEC links, no amendment inclusion, no embedding/index, no table arithmetic, and no incremental update capability.
-- Store or link the successful Dataproc batch ID and any important QA evidence; **avoid re-executing completed write jobs**.
+Setup steps for Claude Desktop are in [07_claude_mcp_tools.md](07_claude_mcp_tools.md).

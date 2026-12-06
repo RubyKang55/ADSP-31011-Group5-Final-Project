@@ -1,12 +1,11 @@
-# SEC Financial Health Pipeline
-
+# Silver and Silver Enriched: FSDS and EDGAR
 **Historical SEC filings → structured Silver tables → quarterly financial metrics with traceable sources**
 
-This project builds a financial-data lakehouse using public filings from the U.S. Securities and Exchange Commission (SEC). It combines historical **Financial Statement Data Sets (FSDS)** with **EDGAR Submissions** and **EDGAR Company Facts** to produce a consistent, company-by-company view of quarterly financial performance.
+This page describes the Silver and Silver Enriched layers, built from public filings of the U.S. Securities and Exchange Commission (SEC). They combine historical **Financial Statement Data Sets (FSDS)** with **EDGAR Submissions** and **EDGAR Company Facts** to produce a consistent, company-by-company view of quarterly financial performance.
 
 The primary deliverable is a Delta table called **`final_silver_enriched_v1`**: one row per **company (CIK) × fiscal year × fiscal quarter × financial metric**, with the selected value, calculation method, filing information, company attributes, and data-quality diagnostics.
 
-> **Scope of this README:** The original, published Silver / Silver Enriched **v1 pipeline** represented by the Python scripts in this repository. Experimental AS-OF / v2 scripts are not part of the production path described here.
+> **Scope of this page:** The original, published Silver / Silver Enriched **v1 pipeline** represented by the Python scripts in this repository. Experimental AS-OF / v2 scripts are not part of the production path described here.
 
 ## 1. Data sources
 
@@ -233,7 +232,7 @@ Every output below is stored under `gs://sec-fin-lakehouse-g5-lake/lakehouse/sil
 
 ### GCS folder tree: how the parts fit together
 
-This tree reflects the folders in the provided GCS screenshot and the corresponding paths defined in the scripts. The source scope names are shortened where they repeat across all 18 FSDS years.
+This tree shows the folders defined in the scripts. The source scope names are shortened where they repeat across all 18 FSDS years.
 
 ```text
 gs://sec-fin-lakehouse-g5-lake/
@@ -273,7 +272,7 @@ gs://sec-fin-lakehouse-g5-lake/
         └── final_silver_enriched_v1/              # enriched_09 (FINAL)
 ```
 
-**Practical navigation:** The GCS Console lists folders and objects, but does not present an entire Delta directory as a queryable table. Use Spark's `spark.read.format("delta").load("gs://.../table_folder")` to view rows. Each published table has its own `_delta_log/` and Parquet data files. The paths describe the published **historical** pipeline; the screenshot alone does not establish that a new rerun has occurred or that every row is accounting-approved.
+**Practical navigation:** The GCS Console lists folders and objects, but does not present an entire Delta directory as a queryable table. Use Spark's `spark.read.format("delta").load("gs://.../table_folder")` to view rows. Each published table has its own `_delta_log/` and Parquet data files. The paths describe the published **historical** pipeline.
 
 ### How a quarterly metric is calculated (step 04)
 
@@ -525,7 +524,7 @@ df.printSchema()
 
 ## 6. Repository scripts and running the pipeline
 
-Place the scripts under `code/` using their original repository names, **without upload suffixes such as `(3)`**. The examples below assume the repository's existing `code/submit_batch.sh` wrapper, which passes the configured GCS bucket to Dataproc. The wrapper itself and Bronze ingestion scripts are **not included in this README's attached-source set**.
+The examples below use the repository's `code/submit_batch.sh` wrapper, which passes the configured GCS bucket to Dataproc.
 
 The build scripts default to **read-only preflight** and include input-quality checks before writing. A successful preflight does not create a new Delta table. Build scripts generally require an explicit write flag and scope confirmation and **refuse to overwrite an existing destination**.
 
