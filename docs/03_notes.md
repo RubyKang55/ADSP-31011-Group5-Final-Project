@@ -2,7 +2,7 @@
 
 **Project:** ADSP 31011, Group 5 — SEC Financial Health Monitoring Pipeline  
 **Platform:** Google Cloud Storage (GCS), Dataproc Serverless, PySpark, Delta Lake  
-**Published snapshot status (December 1, 2026):** Notes Silver historical Delta tables complete; Notes **Text-derived Silver Enriched Documents and Chunks** created and post-write QA passed.  
+**Snapshot:** Notes Silver historical Delta tables complete; Notes **Text-derived Silver Enriched Documents and Chunks** created and post-write QA passed.  
 **Scope:** SEC Financial Statement and Notes (FSN/Notes) bulk datasets. The Notes Silver Enriched output here is a **disclosure-retrieval dataset**, not the separate FSDS Silver Enriched quarterly-financial-metrics layer or a deployed MCP service.
 
 ## 1. Purpose
