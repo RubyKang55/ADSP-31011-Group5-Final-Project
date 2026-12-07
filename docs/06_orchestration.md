@@ -56,6 +56,7 @@ Rules built in:
 | 2026-11-24 to 2026-11-27, 4:00 AM Chicago | **Scheduled runs** (Tue, Wed, Thu, Fri) | **All 4 SUCCEEDED**: all 5 jobs each time, 31 to 32 minutes, no manual steps |
 | 2026-12-01 06:01 | Test copy, **only `summarize-8k`** (all Spark steps skipped) | **Run SUCCEEDED, step FAILED (non-fatal)**: the workflow started the job but could not wait for it (`run.operations.get` denied). Proved the non-fatal handling works. Fixed by granting Cloud Run Viewer. |
 | 2026-12-01 17:55 | Same test, after the fix | **SUCCEEDED**: `summarize-8k` SUCCEEDED; the workflow waited the whole ~14 minutes. Deployed to the live workflow at 18:12 UTC. |
+| 2026-11-24 to 2026-12-05, 4:00 AM Chicago | **Scheduled runs** (Tue–Sat) | **All 10 SUCCEEDED**: 30 to 33 minutes before the 8-K step, 36 to 45 minutes with it (since Dec 2) |
 
 **Check-only** = each script only re-runs its own checks on the existing tables and writes nothing. The enriched job also has `--check-only`, so safe tests cover all five Spark steps. `summarize-8k` is left out of safe tests because it calls Claude and writes the summary table.
 
@@ -122,12 +123,12 @@ The workflow writes its run log with `sec-fin-spark`, which already has object a
 | `orchestration/daily_refresh.workflow.yaml` | **The live workflow** (plain-words summary at the bottom) |
 | `docs/06_orchestration.md` | This page |
 
-Not in the repo yet: a draft workflow for new FSDS / Notes / EDGAR bulk files (`bronze_pipeline.workflow.yaml`, not deployed). It is not in the repository.
+Not in the repo yet: a draft workflow for new FSDS / Notes / EDGAR bulk files (`bronze_pipeline.workflow.yaml`, not deployed).
 
 ## 8. Open items
 
 - **Daily check:** the dashboard (Cloud Run `sec-dashboard`) reads the extract this workflow writes, so check the run list if the dashboard looks stale.
 - **Quarterly chain:** a new FSDS quarter → Bronze → Silver Enriched v2 → Gold v2 → Platinum v2. Those scripts never overwrite a version, so automating it needs a versioning plan for those builds.
 - **Test copy:** `sec-daily-refresh-test` can be deleted later, or kept for safe tests.
-- **GitHub Actions:** done (PR #7). Every pull request runs the unit tests and `orchestration/check_workflow.py` on this workflow file.
+- **GitHub Actions:** done (PR #7, extended in PR #17 to run every test file). Every pull request runs the unit tests and `orchestration/check_workflow.py` on this workflow file.
 - **Cost:** about 30 minutes of Dataproc Serverless per weekday (the same jobs that ran before, plus the dashboard extract), plus the 8-K summary job (about 10 to 15 minutes of Cloud Run and up to 400 Claude calls on the project's Anthropic API key). The whole morning run takes about 45 minutes.
