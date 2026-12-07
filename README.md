@@ -180,6 +180,7 @@ Snowflake reads Gold and Platinum straight from the Delta files in Cloud Storage
 - **4 marts:** companies, quarterly health, financial facts with sec.gov links, and industry benchmarks
 - **Semantic view `SEC_HEALTH_SV`** with one definition per metric, used by Cortex Analyst and Claude
 - **Showcase SQL queries** ([snowflake/07_showcase_queries.sql](snowflake/07_showcase_queries.sql)): an industry scoreboard, the watchlist (gaps-and-islands, which returns the same 217 companies as the dashboard), a data profile of the Gold fact table, and a point-in-time SCD2 join that finds 2,116 companies whose values were filed under an older industry code
+- **Spark SQL showcase queries** on Dataproc: [`code/queries_live_filings.py`](code/queries_live_filings.py) (live filings feed) and [`code/queries_silver_enriched.py`](code/queries_silver_enriched.py) (Silver Enriched value quality by metric and calculation method)
 
 ### AI features
 
@@ -286,6 +287,7 @@ ADSP-31011-Group5-Final-Project/
 │   ├── gold_01_*.py           # Gold star schema
 │   ├── platinum_01_*.py       # ratios, peers, health score
 │   ├── serving_01_*.py        # dashboard extract
+│   ├── queries_*.py           # showcase Spark SQL queries (read-only)
 │   ├── live_poller.py         # SEC feed poller (Cloud Run)
 │   ├── summarize_8k.py        # 8-K summaries with Claude (Cloud Run)
 │   └── submit_batch.sh        # submit any Spark job to Dataproc Serverless
