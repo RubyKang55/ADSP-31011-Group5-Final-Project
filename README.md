@@ -1,7 +1,7 @@
 <h1 align="center">SEC Financial Health Monitor</h1>
 
 <p align="center">
-<b>1.1 billion rows of SEC filing data turned into a peer-relative health score for every U.S. public company, with new filings picked up every 10 minutes.</b>
+<b>1.1 billion rows of SEC filing data turned into a peer-relative health score for U.S. public companies, with new filings picked up every 10 minutes.</b>
 </p>
 
 <p align="center">
@@ -109,7 +109,7 @@ flowchart LR
 2. **Process:** PySpark on Dataproc Serverless builds Bronze → Silver → Silver Enriched → Gold → Platinum as Delta tables.
 3. **Serve:** a small Parquet extract feeds the Streamlit dashboard; Snowflake reads Gold and Platinum with zero copy.
 4. **Analyze:** a semantic view gives Cortex Analyst and Claude one definition per metric.
-5. **Automate:** Cloud Scheduler and Cloud Workflows refresh the live data every weekday morning.
+5. **Automate:** Cloud Scheduler and Cloud Workflows refresh the live data every morning, Tuesday to Saturday.
 
 ### Design decisions
 
@@ -190,7 +190,7 @@ Snowflake reads Gold and Platinum straight from the Delta files in Cloud Storage
 | **Claude over MCP: financial health** | A local MCP server lets Claude Desktop ask Cortex Analyst for SQL on the semantic view, then run it with a read-only role | Runs on the presenter's laptop with a personal read-only token |
 | **Claude over MCP: recent 8-Ks** | `search_8k_filings` finds recent 8-Ks by company, keyword, event category or flag, with the AI summary and sec.gov link (26,800 8-Ks from 12,914 companies) | Local file, refreshed by hand |
 | **Claude over MCP: Notes search** (proof of concept) | `search_sec_notes` searches 7,280 excerpts from Amazon's SEC filing notes (70 filings, 2009–2026) and cites each filing | One company, keyword search; extending to all companies is a next step |
-| **Ask a question** | Snowflake Cortex Analyst turns a plain-English question into SQL on the semantic view and shows the answer and the SQL | Needs a read-only Snowflake token where the app runs |
+| **Ask a question** | Snowflake Cortex Analyst turns a plain-English question into SQL on the semantic view and shows the answer and the SQL | Runs on the hosted dashboard through a read-only Snowflake service user; its access token has to be renewed every 30 days |
 
 ---
 
@@ -320,7 +320,7 @@ ADSP-31011-Group5-Final-Project/
 
 ## Limitations and Next Steps
 
-- **Coverage:** SEC data starts in 2009 Q2 and is thin until 2011, so peer comparisons are most reliable from 2011 on. The latest quarter end in the scored data is 2026-07-31.
+- **Coverage:** SEC data starts in 2009 Q2 and few companies are scored before 2011, so peer comparisons are most reliable from 2011 on. The latest quarter end in the scored data is 2026-07-31.
 - **Revenue ratios** are rarer than balance-sheet ratios, because companies report revenue under many different tags.
 - **Live filings** feed the "Recent SEC filings" views but not the health score, which uses only the validated quarterly data sets.
 - **Snowflake trial:** the trial account blocks query tools on Snowflake's hosted MCP server and Cortex Search, so Claude uses local MCP servers instead.
