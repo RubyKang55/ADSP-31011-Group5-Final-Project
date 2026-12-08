@@ -350,6 +350,8 @@ All data is free and public from the SEC:
 
 Download URLs and fair-access rules are in [docs/01_ingestion_bronze_live.md](docs/01_ingestion_bronze_live.md).
 
+The data itself is not stored in this repo or the submission zip; the pipeline downloads it from the SEC into Cloud Storage (`code/01_download_fsds.sh`, `code/03_download_edgar.sh`).
+
 ## Acknowledgments
 
 - The U.S. Securities and Exchange Commission for free public access to EDGAR data.
