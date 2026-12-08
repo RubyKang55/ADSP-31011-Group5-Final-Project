@@ -18,6 +18,7 @@
 
 <p align="center">
 <a href="https://sec-dashboard-256490951476.us-central1.run.app"><b>Open the live dashboard →</b></a> (UChicago Google login required)
+<br/><a href="https://github.com/RubyKang55/ADSP-31011-Group5-Final-Project/releases/tag/final-submission"><b>Watch the presentation recording →</b></a> (MP4 on the Releases page)
 </p>
 
 **Team:** Ruby Kang · Gain Lee · Michaela Kasparcova · Ellena Ko
