@@ -279,6 +279,7 @@ Each run writes a log to Cloud Storage. Only one Spark batch fits the project's 
 ```
 ADSP-31011-Group5-Final-Project/
 ├── README.md                  # this page
+├── ADSP31011_Group5_Final_Presentation.pptx  # final presentation slides
 ├── code/                      # pipeline scripts (Spark jobs, poller, 8-K summaries)
 │   ├── 00–06_*.sh             # Cloud setup, SEC downloads, live-feed checks
 │   ├── bronze_*.py            # Bronze loads (FSDS, EDGAR, Notes, live)
