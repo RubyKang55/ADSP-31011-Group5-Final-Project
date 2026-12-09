@@ -224,6 +224,10 @@ Every Spark job runs its checks before writing and exits with an error if any ch
 | Hand check against sec.gov | **75 of 75** values match (revenue, net income, total assets for the 25 largest software companies) |
 | Unit tests on every pull request | GitHub Actions runs the test suite and validates the workflow file |
 
+**EDA at a glance:** thin coverage before 2011, the share of values withheld for review by metric (cash flow most, balance sheet least), and extreme note-length outliers.
+
+![EDA: coverage, missing values and outliers](docs/images/1796846847738_image.png)
+
 Full EDA results and data quirks: [docs/data_quality_and_eda.md](docs/data_quality_and_eda.md).
 
 ---
