@@ -2,6 +2,16 @@
 
 Every Spark job checks its output before writing and exits with an error if a check fails. This page collects the exploratory data analysis on Bronze, the Notes EDA, and the data quirks that later layers handle. Layer-specific checks are on each layer's page; the hand check against sec.gov (75 of 75 values) is in [05_gold_platinum_snowflake_app.md](05_gold_platinum_snowflake_app.md), section 5a.
 
+## At a glance
+
+**EDA: coverage, missing values and outliers.** Coverage is thin before 2011 (477 filers in 2009 against about 6,900 to 8,500 a year from 2011), so few companies are scored before 2011. The chart shows the share of values withheld for review by metric: cash-flow values most often (22.2%), because they are reported year to date; balance-sheet values least (3.4% to 6.0%). Note texts have extreme outliers (median 10 characters, longest 590,563), so long notes are split into search chunks.
+
+![EDA: coverage, missing values and outliers](images/1796846847738_image.png)
+
+**How the findings shaped Silver.** 8.5% of facts use company-specific tags, so many XBRL tags are mapped to 8 standard metrics; 48.1% of facts repeat across filings, so one value is kept per company, period and metric; 3.4% of filings are later amended, so values follow the filing version. Year-to-date figures become quarters (Q4 = FY minus 9M) only when the reporting periods align, and 99.93% of balance sheets pass the identity check.
+
+![From data quality issues to cleaning rules](images/1796846883586_image.png)
+
 ## 1. Bronze EDA results, full history 2009-2026
 
 Run 2026-11-11 with `code/eda_bronze.py`. One Spark query per question over all of Bronze. CSVs are in `gs://sec-fin-lakehouse-g5-lake/eda/`.
