@@ -173,6 +173,20 @@ A falling score is a reason to look closer, not a verdict.
 
 **Serious 8-K flag:** an 8-K is flagged when it lists Item 1.03 (bankruptcy), 1.05 (cybersecurity incident), 3.01 (delisting notice) or 4.02 (non-reliance on earlier financial statements). The dashboard shows the flag only for filings from the last 90 days, because most flagged filings are years old. A delisting notice that comes with a completed acquisition is labeled "Acquisition completed" instead of being flagged.
 
+### Does the health score work? (validation)
+
+We checked whether a low score is followed by real trouble. For every company scored in CY2024 Q4, we looked for a serious 8-K (bankruptcy, cybersecurity incident, delisting notice or non-reliance on earlier financials; buyouts excluded) filed in the following 12 months (April 2025 to March 2026, so the score was known before the events). The 8-Ks come from the full filing history in the EDGAR submissions data, not only the newest filings.
+
+| Band (CY2024 Q4) | Companies | With a serious 8-K | Rate |
+|---|---:|---:|---:|
+| Weak | 405 | 81 | **20.0%** |
+| Moderate | 1,339 | 145 | 10.8% |
+| Strong | 443 | 11 | **2.5%** |
+
+Weak companies were about **8 times** as likely as Strong ones to file a serious 8-K the following year. By score decile, the rate falls from 21.9% in the lowest tenth to 1.8–3.2% in the top two. The more recent window (CY2025 Q4 scores, 8-Ks since April 2026) shows the same pattern: 23.0% for Weak against 3.1% for Strong.
+
+This shows the score ranks companies in the right order; it is a check, not a prediction model. Delisting notices are partly triggered by a low share price, so part of the link is expected. Query and full results: [code/queries_health_validation.py](code/queries_health_validation.py).
+
 ### Snowflake
 
 Snowflake reads Gold and Platinum straight from the Delta files in Cloud Storage, with no copy:
